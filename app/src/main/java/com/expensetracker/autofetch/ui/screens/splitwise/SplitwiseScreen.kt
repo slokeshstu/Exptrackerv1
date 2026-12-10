@@ -14,9 +14,14 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Receipt
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -28,6 +33,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -42,69 +48,92 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.expensetracker.autofetch.model.GroupEntity
+import com.expensetracker.autofetch.model.MemberEntity
+import com.expensetracker.autofetch.ui.screens.ProfileMenuAvatar
 import com.expensetracker.autofetch.ui.viewmodel.SplitwiseViewModel
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SplitwiseScreen(
-    viewModel: SplitwiseViewModel
+    viewModel: SplitwiseViewModel,
+    profileRefreshKey: Int = 0,
+    onOpenMenu: () -> Unit = {}
 ) {
     val uiState by viewModel.uiState.collectAsState()
     var selectedTab by remember { mutableIntStateOf(0) }
     var selectedGroupForDetail by remember { mutableStateOf<GroupEntity?>(null) }
 
     var showAddExpenseSheet by remember { mutableStateOf(false) }
+    var preselectedGroupIdForExpense by remember { mutableStateOf<Long?>(null) }
     var showCreateGroupDialog by remember { mutableStateOf(false) }
     var showAddMemberDialog by remember { mutableStateOf(false) }
+    var editingMember by remember { mutableStateOf<MemberEntity?>(null) }
+    var deletingMember by remember { mutableStateOf<MemberEntity?>(null) }
     var viewingReceiptUri by remember { mutableStateOf<String?>(null) }
 
-    if (selectedGroupForDetail != null) {
-        GroupDetailScreen(
-            group = selectedGroupForDetail!!,
-            viewModel = viewModel,
-            onBack = { selectedGroupForDetail = null },
-            onAddExpenseInGroup = { showAddExpenseSheet = true }
-        )
-        return
+    val activeGroup = selectedGroupForDetail?.let { sel ->
+        uiState.groups.find { it.id == sel.id } ?: sel
     }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("Splitwise & Groups", fontWeight = FontWeight.Bold) },
-                actions = {
-                    IconButton(onClick = { showAddMemberDialog = true }) {
-                        Icon(imageVector = Icons.Default.PersonAdd, contentDescription = "Add Friend")
-                    }
-                    IconButton(onClick = { showCreateGroupDialog = true }) {
+    if (activeGroup != null) {
+        GroupDetailScreen(
+            group = activeGroup,
+            viewModel = viewModel,
+            onBack = { selectedGroupForDetail = null },
+            onAddExpenseInGroup = { groupId ->
+                preselectedGroupIdForExpense = groupId
+                showAddExpenseSheet = true
+            }
+        )
+    } else {
+        Scaffold(
+            topBar = {
+                TopAppBar(
+                    navigationIcon = {
+                        IconButton(onClick = onOpenMenu) {
+                            ProfileMenuAvatar(
+                                profileRefreshKey = profileRefreshKey,
+                                size = 34.dp
+                            )
+                        }
+                    },
+                    title = { Text("Splitwise & Groups", fontWeight = FontWeight.Bold) },
+                    actions = {
+                        IconButton(onClick = { showAddMemberDialog = true }) {
+                            Icon(imageVector = Icons.Default.PersonAdd, contentDescription = "Add Friend")
+                        }
+                        IconButton(onClick = { showCreateGroupDialog = true }) {
+                            Icon(imageVector = Icons.Default.Group, contentDescription = "Create Group")
+                        }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceVariant
+                    )
+                )
+            },
+            floatingActionButton = {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalAlignment = Alignment.End
+                ) {
+                    FloatingActionButton(
+                        onClick = { showCreateGroupDialog = true },
+                        containerColor = MaterialTheme.colorScheme.secondaryContainer
+                    ) {
                         Icon(imageVector = Icons.Default.Group, contentDescription = "Create Group")
                     }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceVariant
-                )
-            )
-        },
-        floatingActionButton = {
-            Column(
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                horizontalAlignment = Alignment.End
-            ) {
-                FloatingActionButton(
-                    onClick = { showCreateGroupDialog = true },
-                    containerColor = MaterialTheme.colorScheme.secondaryContainer
-                ) {
-                    Icon(imageVector = Icons.Default.Group, contentDescription = "Create Group")
-                }
-                FloatingActionButton(
-                    onClick = { showAddExpenseSheet = true },
-                    containerColor = MaterialTheme.colorScheme.primaryContainer
-                ) {
-                    Icon(imageVector = Icons.Default.Add, contentDescription = "Add Expense")
+                    FloatingActionButton(
+                        onClick = {
+                            preselectedGroupIdForExpense = null
+                            showAddExpenseSheet = true
+                        },
+                        containerColor = MaterialTheme.colorScheme.primaryContainer
+                    ) {
+                        Icon(imageVector = Icons.Default.Add, contentDescription = "Add Expense")
+                    }
                 }
             }
-        }
-    ) { paddingValues ->
+        ) { paddingValues ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -211,7 +240,8 @@ fun SplitwiseScreen(
                                 .weight(1f),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            items(uiState.groups) { group ->
+                            items(uiState.groups, key = { it.id }) { group ->
+                                val groupMembers = uiState.groupMembersMap[group.id].orEmpty()
                                 Card(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -232,6 +262,14 @@ fun SplitwiseScreen(
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
                                         }
+                                        if (groupMembers.isNotEmpty()) {
+                                            Spacer(modifier = Modifier.height(4.dp))
+                                            Text(
+                                                text = "${groupMembers.size} members: ${groupMembers.joinToString(", ") { it.name }}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -239,7 +277,13 @@ fun SplitwiseScreen(
                     }
                 }
                 1 -> {
-                    if (uiState.members.isEmpty()) {
+                    val sortedMembers = remember(uiState.members) {
+                        uiState.members.sortedWith(
+                            compareBy<MemberEntity> { !it.name.equals("You", ignoreCase = true) }
+                                .thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }
+                        )
+                    }
+                    if (sortedMembers.isEmpty()) {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -255,21 +299,24 @@ fun SplitwiseScreen(
                                 .weight(1f),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            items(uiState.members) { member ->
+                            items(sortedMembers, key = { it.id }) { member ->
+                                val isPrimarySelf = member.name.equals("You", ignoreCase = true)
                                 Card(
-                                    modifier = Modifier.fillMaxWidth(),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { editingMember = member },
                                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
                                 ) {
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .padding(16.dp),
+                                            .padding(start = 16.dp, top = 12.dp, bottom = 12.dp, end = 8.dp),
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Column {
+                                        Column(modifier = Modifier.weight(1f)) {
                                             Text(
-                                                text = member.name,
+                                                text = if (isPrimarySelf) "${member.name} (Primary)" else member.name,
                                                 style = MaterialTheme.typography.titleMedium,
                                                 fontWeight = FontWeight.Bold
                                             )
@@ -280,6 +327,24 @@ fun SplitwiseScreen(
                                                     style = MaterialTheme.typography.bodySmall,
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                                 )
+                                            }
+                                        }
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            IconButton(onClick = { editingMember = member }) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Edit,
+                                                    contentDescription = "Edit Friend",
+                                                    tint = MaterialTheme.colorScheme.primary
+                                                )
+                                            }
+                                            if (!isPrimarySelf) {
+                                                IconButton(onClick = { deletingMember = member }) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.Delete,
+                                                        contentDescription = "Delete Friend",
+                                                        tint = MaterialTheme.colorScheme.error
+                                                    )
+                                                }
                                             }
                                         }
                                     }
@@ -343,13 +408,19 @@ fun SplitwiseScreen(
                 }
             }
         }
+        }
     }
 
     if (showAddExpenseSheet) {
         AddSplitExpenseSheet(
             groups = uiState.groups,
             members = uiState.members,
-            onDismiss = { showAddExpenseSheet = false },
+            groupMembersMap = uiState.groupMembersMap,
+            preselectedGroupId = preselectedGroupIdForExpense,
+            onDismiss = {
+                showAddExpenseSheet = false
+                preselectedGroupIdForExpense = null
+            },
             onSaveExpense = { groupId, title, amount, paidByMemberId, splitType, splitDetails, receiptUri ->
                 viewModel.addExpense(groupId, title, amount, paidByMemberId, splitType, splitDetails, receiptUri)
             }
@@ -371,6 +442,79 @@ fun SplitwiseScreen(
             onDismiss = { showAddMemberDialog = false },
             onAddMember = { name, email, phone ->
                 viewModel.addMember(name, email, phone)
+            }
+        )
+    }
+
+    editingMember?.let { memberToEdit ->
+        AddMemberDialog(
+            initialMember = memberToEdit,
+            onDismiss = { editingMember = null },
+            onAddMember = { name, email, phone ->
+                viewModel.updateMember(
+                    memberToEdit.copy(
+                        name = name,
+                        email = email,
+                        phoneNumber = phone
+                    )
+                )
+            }
+        )
+    }
+
+    deletingMember?.let { memberToDelete ->
+        val involvedExpenseIds = remember(memberToDelete.id, uiState.expenses, uiState.splitsMap) {
+            val paidIds = uiState.expenses.filter { it.paidByMemberId == memberToDelete.id }.map { it.id }.toSet()
+            val splitIds = uiState.splitsMap.filterValues { splits ->
+                splits.any { it.memberId == memberToDelete.id }
+            }.keys
+            paidIds + splitIds
+        }
+        val involvedSettlementCount = remember(memberToDelete.id, uiState.settlements) {
+            uiState.settlements.count {
+                it.payerMemberId == memberToDelete.id || it.payeeMemberId == memberToDelete.id
+            }
+        }
+        val groupCount = remember(memberToDelete.id, uiState.groupMembersMap) {
+            uiState.groupMembersMap.count { (_, members) ->
+                members.any { it.id == memberToDelete.id }
+            }
+        }
+        val warningDetails = buildList {
+            if (groupCount > 0) add("removed from $groupCount group(s)")
+            if (involvedExpenseIds.isNotEmpty()) add("${involvedExpenseIds.size} expense(s)/split(s) adjusted or removed")
+            if (involvedSettlementCount > 0) add("$involvedSettlementCount settlement(s) removed")
+        }
+        AlertDialog(
+            onDismissRequest = { deletingMember = null },
+            title = { Text("Delete ${memberToDelete.name}?") },
+            text = {
+                Text(
+                    if (warningDetails.isEmpty()) {
+                        "Are you sure you want to delete ${memberToDelete.name} from your Splitwise friends list?"
+                    } else {
+                        "Deleting ${memberToDelete.name} will have them ${warningDetails.joinToString(", ")}. This cannot be undone."
+                    }
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.deleteMember(memberToDelete.id)
+                        deletingMember = null
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    )
+                ) {
+                    Text("Delete")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deletingMember = null }) {
+                    Text("Cancel")
+                }
             }
         )
     }

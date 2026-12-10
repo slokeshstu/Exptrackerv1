@@ -3,9 +3,11 @@ package com.expensetracker.autofetch.ui.viewmodel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.expensetracker.autofetch.data.local.AppPreferences
 import com.expensetracker.autofetch.data.local.CategorySpend
 import com.expensetracker.autofetch.data.repository.TransactionRepository
 import com.expensetracker.autofetch.model.TransactionEntity
+import com.expensetracker.autofetch.model.TransactionType
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -27,12 +29,18 @@ data class Quadruple<A, B, C, D>(val first: A, val second: B, val third: C, val 
 
 data class DashboardUiState(
     val transactions: List<TransactionEntity> = emptyList(),
+    val allTransactions: List<TransactionEntity> = emptyList(),
     val totalExpenseMonth: Double = 0.0,
     val totalIncomeMonth: Double = 0.0,
+    val pivotTransactionCount: Int = 0,
     val categoryBreakdown: List<CategorySpend> = emptyList(),
     val isNotificationListenerEnabled: Boolean = false,
     val isSmsPermissionGranted: Boolean = false,
-    val selectedFilter: DateFilter = DateFilter.THIS_MONTH
+    val selectedFilter: DateFilter = DateFilter.THIS_MONTH,
+    val selectedCategories: Set<String> = emptySet(),
+    val pivotExcludedCategories: Set<String> = AppPreferences.DEFAULT_PIVOT_EXCLUDED_CATEGORIES,
+    val minAmount: Double? = null,
+    val maxAmount: Double? = null
 )
 
 class TransactionViewModel(
@@ -41,18 +49,13 @@ class TransactionViewModel(
 
     init {
         viewModelScope.launch {
-            val cal = Calendar.getInstance().apply {
-                set(Calendar.YEAR, 2026)
-                set(Calendar.MONTH, Calendar.NOVEMBER)
-                set(Calendar.DAY_OF_MONTH, 1)
-                set(Calendar.HOUR_OF_DAY, 0)
-                set(Calendar.MINUTE, 0)
-                set(Calendar.SECOND, 0)
-                set(Calendar.MILLISECOND, 0)
-            }
-            repository.deleteTransactionsBefore(cal.timeInMillis)
+            // Run inbox sync to capture recent SMS if permission is granted
+            com.expensetracker.autofetch.receiver.SmsInboxScanner.syncInbox(
+                com.expensetracker.autofetch.ExpenseApplication.instance,
+                repository
+            )
 
-            // Ensure last_sync_timestamp is initialized so historical SMS are never fetched
+            // Ensure last_sync_timestamp is initialized
             val prefs = com.expensetracker.autofetch.ExpenseApplication.instance.getSharedPreferences("sms_sync_prefs", android.content.Context.MODE_PRIVATE)
             if (!prefs.contains("last_sync_timestamp")) {
                 prefs.edit().putLong("last_sync_timestamp", System.currentTimeMillis()).apply()
@@ -61,12 +64,19 @@ class TransactionViewModel(
     }
 
     val selectedDateFilter = MutableStateFlow(DateFilter.THIS_MONTH)
+    val customDateRange = MutableStateFlow<Pair<Long, Long>?>(null)
+    val selectedCategories = MutableStateFlow<Set<String>>(emptySet())
+    val pivotExcludedCategories = MutableStateFlow(
+        AppPreferences.getPivotExcludedCategories(com.expensetracker.autofetch.ExpenseApplication.instance)
+    )
+    val minAmount = MutableStateFlow<Double?>(null)
+    val maxAmount = MutableStateFlow<Double?>(null)
 
     private val permissionState = MutableStateFlow(Pair(false, false)) // (SMS, NotificationListener)
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     val uiState: StateFlow<DashboardUiState> = combine(
-        selectedDateFilter.flatMapLatest { filter ->
+        combine(selectedDateFilter, customDateRange) { filter, _ -> filter }.flatMapLatest { filter ->
             val (start, end) = getDateRange(filter)
             combine(
                 repository.getTransactionsBetween(start, end),
@@ -77,24 +87,82 @@ class TransactionViewModel(
                 Quadruple(txList, debits, credits, categories)
             }
         },
-        permissionState
-    ) { quad, permissions ->
+        repository.allTransactions,
+        permissionState,
+        combine(selectedCategories, pivotExcludedCategories) { selected, excluded -> selected to excluded },
+        combine(minAmount, maxAmount) { min, max -> min to max }
+    ) { quad, allTxList, permissions, categoryPair, amountRange ->
+        val categories = categoryPair.first
+        val excludedCategories = categoryPair.second
+        val minAmt = amountRange.first
+        val maxAmt = amountRange.second
+        val rawTxList = quad.first
+
+        // Filter transactions by Categories (if any selected) and Amount Range (from / to)
+        val filteredTxList = rawTxList.filter { tx ->
+            val matchesCategory = categories.isEmpty() || categories.any { it.equals(tx.category, ignoreCase = true) }
+            val matchesMin = minAmt == null || tx.amount >= minAmt
+            val matchesMax = maxAmt == null || tx.amount <= maxAmt
+            matchesCategory && matchesMin && matchesMax
+        }
+
+        // Expense Pivot excludes unselected pivot categories (by default Monthly Commitment & Bill Payment)
+        // unless the user has explicitly selected specific categories via the Category filter chip.
+        val pivotTxList = if (categories.isNotEmpty()) {
+            filteredTxList
+        } else {
+            filteredTxList.filter { tx ->
+                !AppPreferences.isPivotCategoryExcluded(tx.category, excludedCategories)
+            }
+        }
+
+        val hasCustomFilter = categories.isNotEmpty() || minAmt != null || maxAmt != null
+        val pivotExpenseTxList = pivotTxList.filter {
+            it.type == TransactionType.DEBIT || it.type == TransactionType.REFUND
+        }
+
+        val totalExpense = run {
+            val debits = pivotExpenseTxList.filter { it.type == TransactionType.DEBIT }.sumOf { it.amount }
+            val refunds = pivotExpenseTxList.filter { it.type == TransactionType.REFUND }.sumOf { it.amount }
+            (debits - refunds).coerceAtLeast(0.0)
+        }
+
+        val totalIncome = if (hasCustomFilter) {
+            filteredTxList.filter { it.type == TransactionType.CREDIT }.sumOf { it.amount }
+        } else {
+            quad.third
+        }
+
+        val categoryBreakdown = pivotExpenseTxList
+            .groupBy { it.category.trim().ifBlank { "Other" } }
+            .map { (c, list) ->
+                val d = list.filter { it.type == TransactionType.DEBIT }.sumOf { it.amount }
+                val r = list.filter { it.type == TransactionType.REFUND }.sumOf { it.amount }
+                CategorySpend(c, (d - r).coerceAtLeast(0.0))
+            }
+            .filter { it.totalAmount > 0 }
+            .sortedByDescending { it.totalAmount }
+
         DashboardUiState(
-            transactions = quad.first,
-            totalExpenseMonth = quad.second,
-            totalIncomeMonth = quad.third,
-            categoryBreakdown = quad.fourth,
+            transactions = filteredTxList,
+            allTransactions = allTxList,
+            totalExpenseMonth = totalExpense,
+            totalIncomeMonth = totalIncome,
+            pivotTransactionCount = pivotTxList.size,
+            categoryBreakdown = categoryBreakdown,
             isSmsPermissionGranted = permissions.first,
             isNotificationListenerEnabled = permissions.second,
-            selectedFilter = selectedDateFilter.value
+            selectedFilter = selectedDateFilter.value,
+            selectedCategories = categories,
+            pivotExcludedCategories = excludedCategories,
+            minAmount = minAmt,
+            maxAmount = maxAmt
         )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
         initialValue = DashboardUiState()
     )
-
-    val customDateRange = MutableStateFlow<Pair<Long, Long>?>(null)
 
     fun setDateFilter(filter: DateFilter) {
         selectedDateFilter.value = filter
@@ -103,6 +171,31 @@ class TransactionViewModel(
     fun setCustomDateRange(start: Long, end: Long) {
         customDateRange.value = Pair(start, end)
         selectedDateFilter.value = DateFilter.CUSTOM
+    }
+
+    fun setCategoryFilter(categories: Set<String>) {
+        selectedCategories.value = categories
+    }
+
+    fun setPivotExcludedCategories(excluded: Set<String>) {
+        pivotExcludedCategories.value = excluded
+        AppPreferences.setPivotExcludedCategories(
+            com.expensetracker.autofetch.ExpenseApplication.instance,
+            excluded
+        )
+    }
+
+    fun setAmountRangeFilter(min: Double?, max: Double?) {
+        minAmount.value = min
+        maxAmount.value = max
+    }
+
+    fun clearAllFilters() {
+        selectedDateFilter.value = DateFilter.THIS_MONTH
+        customDateRange.value = null
+        selectedCategories.value = emptySet()
+        minAmount.value = null
+        maxAmount.value = null
     }
 
     private fun getDateRange(filter: DateFilter): Pair<Long, Long> {
@@ -156,7 +249,6 @@ class TransactionViewModel(
         amount: Double,
         merchant: String,
         category: String,
-        subCategory: String,
         description: String,
         type: com.expensetracker.autofetch.model.TransactionType,
         accountOrCard: String?,
@@ -177,9 +269,8 @@ class TransactionViewModel(
             }
 
             val textForCat = description.ifBlank { cleanMerchant }
-            val (deducedCat, deducedSubCat) = com.expensetracker.autofetch.parser.CategorizationEngine.categorize(textForCat)
+            val deducedCat = com.expensetracker.autofetch.parser.CategorizationEngine.categorize(textForCat)
             val finalCat = category.ifEmpty { deducedCat }
-            val finalSubCat = subCategory.ifEmpty { deducedSubCat }
             val dedupHash = com.expensetracker.autofetch.parser.DeduplicationEngine.generateHash(amount, accountOrCard, timestamp)
 
             val entity = TransactionEntity(
@@ -187,7 +278,7 @@ class TransactionViewModel(
                 currency = "INR",
                 merchant = cleanMerchant,
                 category = finalCat,
-                subCategory = finalSubCat,
+                subCategory = "",
                 description = description,
                 accountOrCard = accountOrCard?.takeIf { it.isNotBlank() },
                 type = type,
@@ -205,7 +296,6 @@ class TransactionViewModel(
         amount: Double,
         merchant: String,
         category: String,
-        subCategory: String,
         description: String,
         type: com.expensetracker.autofetch.model.TransactionType,
         accountOrCard: String?,
@@ -228,9 +318,8 @@ class TransactionViewModel(
                 return@launch
             }
             val textForCat = description.ifBlank { cleanMerchant }
-            val (deducedCat, deducedSubCat) = com.expensetracker.autofetch.parser.CategorizationEngine.categorize(textForCat)
+            val deducedCat = com.expensetracker.autofetch.parser.CategorizationEngine.categorize(textForCat)
             val finalCat = category.ifEmpty { deducedCat }
-            val finalSubCat = subCategory.ifEmpty { deducedSubCat }
 
             val entity = TransactionEntity(
                 id = id,
@@ -238,7 +327,7 @@ class TransactionViewModel(
                 currency = "INR",
                 merchant = cleanMerchant,
                 category = finalCat,
-                subCategory = finalSubCat,
+                subCategory = "",
                 description = description,
                 accountOrCard = accountOrCard?.takeIf { it.isNotBlank() },
                 type = type,
@@ -270,6 +359,8 @@ class TransactionViewModel(
             onComplete?.invoke(count)
         }
     }
+
+    suspend fun getAllTransactionsList(): List<TransactionEntity> = repository.getAllTransactionsList()
 }
 
 class TransactionViewModelFactory(

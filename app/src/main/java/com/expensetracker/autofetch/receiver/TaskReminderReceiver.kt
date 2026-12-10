@@ -10,6 +10,7 @@ import android.os.Build
 import androidx.core.app.NotificationCompat
 import com.expensetracker.autofetch.MainActivity
 import com.expensetracker.autofetch.ExpenseApplication
+import com.expensetracker.autofetch.data.local.AppPreferences
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -45,7 +46,8 @@ class TaskReminderReceiver : BroadcastReceiver() {
                 scope.launch {
                     try {
                         val app = context.applicationContext as ExpenseApplication
-                        app.database.taskDao().updateTaskCompletion(taskId, true)
+                        val task = app.database.taskDao().getTaskById(taskId)
+                        app.taskRepository.updateTaskCompletion(taskId, true, task)
                     } catch (e: Exception) {
                         e.printStackTrace()
                     }
@@ -58,16 +60,22 @@ class TaskReminderReceiver : BroadcastReceiver() {
                 scope.launch {
                     try {
                         val app = context.applicationContext as ExpenseApplication
-                        val dao = app.database.taskDao()
+                        val task = app.database.taskDao().getTaskById(taskId)
                         val newDue = System.currentTimeMillis() + (60 * 60 * 1000L)
-                        dao.postponeTask(taskId, newDue)
+                        if (task != null) {
+                            app.taskRepository.postponeTask(task, newDue)
+                        } else {
+                            app.database.taskDao().postponeTask(taskId, newDue)
+                        }
                     } catch (e: Exception) {
                         e.printStackTrace()
                     }
                 }
             }
             else -> {
-                showNotification(context, taskId, title)
+                if (AppPreferences.isTaskRemindersEnabled(context)) {
+                    showNotification(context, taskId, title)
+                }
             }
         }
     }

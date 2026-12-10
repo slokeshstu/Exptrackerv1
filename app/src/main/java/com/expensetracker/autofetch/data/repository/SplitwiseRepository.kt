@@ -13,6 +13,7 @@ class SplitwiseRepository(private val dao: SplitwiseDao) {
 
     val allGroups: Flow<List<GroupEntity>> = dao.getAllGroups()
     val allMembers: Flow<List<MemberEntity>> = dao.getAllMembers()
+    val allGroupMembers: Flow<List<GroupMemberCrossRef>> = dao.getAllGroupMemberCrossRefs()
     val allExpenses: Flow<List<SplitExpenseEntity>> = dao.getAllExpenses()
     val allSettlements: Flow<List<SettlementEntity>> = dao.getAllSettlements()
 
@@ -23,7 +24,7 @@ class SplitwiseRepository(private val dao: SplitwiseDao) {
 
     suspend fun insertMember(member: MemberEntity): Long = dao.insertMember(member)
     suspend fun updateMember(member: MemberEntity) = dao.updateMember(member)
-    suspend fun deleteMember(memberId: Long) = dao.deleteMember(memberId)
+    suspend fun deleteMember(memberId: Long) = dao.deleteMemberSafely(memberId)
     suspend fun getMemberById(memberId: Long): MemberEntity? = dao.getMemberById(memberId)
 
     fun getMembersForGroup(groupId: Long): Flow<List<MemberEntity>> = dao.getMembersForGroup(groupId)
@@ -31,6 +32,13 @@ class SplitwiseRepository(private val dao: SplitwiseDao) {
 
     suspend fun addMemberToGroup(groupId: Long, memberId: Long) {
         dao.insertGroupMemberCrossRef(GroupMemberCrossRef(groupId, memberId))
+    }
+
+    suspend fun setMembersForGroup(groupId: Long, memberIds: List<Long>) {
+        dao.clearMembersForGroup(groupId)
+        for (memberId in memberIds.distinct()) {
+            dao.insertGroupMemberCrossRef(GroupMemberCrossRef(groupId, memberId))
+        }
     }
 
     suspend fun removeMemberFromGroup(groupId: Long, memberId: Long) {

@@ -22,6 +22,9 @@ interface TaskDao {
     @Query("SELECT * FROM tasks ORDER BY dueDateTime ASC")
     fun getAllTasks(): Flow<List<TaskEntity>>
 
+    @Query("SELECT * FROM tasks WHERE id = :taskId LIMIT 1")
+    suspend fun getTaskById(taskId: Long): TaskEntity?
+
     @Query("SELECT * FROM tasks WHERE dueDateTime < :currentTime AND isCompleted = 0")
     suspend fun getOverdueTasks(currentTime: Long): List<TaskEntity>
 

@@ -28,8 +28,14 @@ interface TransactionDao {
     @Query("SELECT * FROM transactions ORDER BY timestamp DESC")
     suspend fun getAllTransactionsList(): List<TransactionEntity>
 
+    @Query("SELECT MAX(timestamp) FROM transactions")
+    suspend fun getLatestTransactionTimestamp(): Long?
+
     @Query("SELECT * FROM transactions WHERE dedupHash = :hash LIMIT 1")
     suspend fun getByHash(hash: String): TransactionEntity?
+
+    @Query("SELECT * FROM transactions WHERE id = :id LIMIT 1")
+    suspend fun getById(id: Long): TransactionEntity?
 
     @Query("""
         SELECT COALESCE(SUM(amount), 0.0) 

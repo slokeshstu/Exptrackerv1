@@ -8,7 +8,7 @@ data class ParsedTransaction(
     val currency: String = "INR",
     val merchant: String,
     val category: String,
-    val subCategory: String = "General",
+    val subCategory: String = "",
     val accountOrCard: String?,
     val type: TransactionType,
     val source: TransactionSource,

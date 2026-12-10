@@ -1,5 +1,6 @@
 package com.expensetracker.autofetch.ui.screens.splitwise
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -34,7 +35,11 @@ fun CreateGroupDialog(
 ) {
     var groupName by remember { mutableStateOf("") }
     var description by remember { mutableStateOf("") }
-    val selectedMemberIds = remember { mutableStateListOf<Long>() }
+    val selectedMemberIds = remember {
+        mutableStateListOf<Long>().apply {
+            members.firstOrNull { it.name.equals("You", ignoreCase = true) }?.let { add(it.id) }
+        }
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -61,7 +66,10 @@ fun CreateGroupDialog(
                     singleLine = true
                 )
 
-                Text("Select Members:", style = MaterialTheme.typography.titleSmall)
+                Text(
+                    "Select Members (${selectedMemberIds.size} selected):",
+                    style = MaterialTheme.typography.titleSmall
+                )
 
                 LazyColumn(
                     modifier = Modifier
@@ -69,11 +77,18 @@ fun CreateGroupDialog(
                         .heightIn(max = 200.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    items(members) { member ->
+                    items(members, key = { it.id }) { member ->
                         val isSelected = selectedMemberIds.contains(member.id)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .clickable {
+                                    if (isSelected) {
+                                        selectedMemberIds.remove(member.id)
+                                    } else {
+                                        selectedMemberIds.add(member.id)
+                                    }
+                                }
                                 .padding(vertical = 2.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
@@ -97,12 +112,12 @@ fun CreateGroupDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    if (groupName.isNotBlank()) {
+                    if (groupName.isNotBlank() && selectedMemberIds.isNotEmpty()) {
                         onCreateGroup(groupName.trim(), description.trim(), selectedMemberIds.toList())
                         onDismiss()
                     }
                 },
-                enabled = groupName.isNotBlank()
+                enabled = groupName.isNotBlank() && selectedMemberIds.isNotEmpty()
             ) {
                 Text("Create")
             }

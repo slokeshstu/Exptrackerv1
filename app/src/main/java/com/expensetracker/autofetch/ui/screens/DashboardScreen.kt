@@ -24,6 +24,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.PopupProperties
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.clickable
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.foundation.text.KeyboardOptions
@@ -31,8 +32,13 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import android.net.Uri
 import android.widget.Toast
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontStyle
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.expensetracker.autofetch.data.local.AppDatabase
+import com.expensetracker.autofetch.data.local.AppPreferences
 import com.expensetracker.autofetch.data.local.DatabaseBackupManager
 import com.expensetracker.autofetch.model.TransactionEntity
 import com.expensetracker.autofetch.model.TransactionType
@@ -45,31 +51,31 @@ import java.text.NumberFormat
 import java.text.SimpleDateFormat
 import java.util.*
 
-val categorySubCategories = mapOf(
-    "Travel" to listOf("Cabs & Rides", "Flights & Trains", "Fuel & Tolls", "General"),
-    "Veg" to listOf("Vegetables", "E-Commerce", "Delivery", "Fresh Fruits", "Organic", "General"),
-    "Dairy" to listOf("Milk", "Curd", "Paneer", "E-Commerce", "General"),
-    "Home Needs" to listOf("Water", "Gas", "E-Commerce", "Online Delivery", "Maintenance", "Appliances", "Cleaning", "General"),
-    "Food" to listOf("Restaurants", "Delivery", "Dining Out", "General"),
-    "Personal Care" to listOf("Grooming", "Skincare", "Salon", "E-Commerce", "General"),
-    "Fruits" to listOf("Fresh Fruits", "Juice", "General"),
-    "Snacks" to listOf("Tea & Coffee", "Bakery", "Sweets", "Restaurants", "General"),
-    "Pooja" to listOf("Offerings", "Flowers", "Samagri", "General"),
-    "Monthly Commitment" to listOf("Electricity", "Rent & Regular", "Rent", "Wi-Fi", "OTT Subscriptions", "Maintenance", "General"),
-    "Stationary" to listOf("Books & Supplies", "Books", "Pens", "Office Supplies", "General"),
-    "Groceries" to listOf("Supermarket", "Online Delivery", "Delivery", "E-Commerce", "General"),
-    "Toys" to listOf("Board Games", "Action Figures", "General"),
-    "Entertainment" to listOf("Movies & Events", "Movies", "Gaming", "Events", "General"),
-    "Vehicle" to listOf("Fuel", "Service & Repair", "Parking", "E-Commerce", "General"),
-    "Bill Payment" to listOf("Electricity", "Water", "Gas", "Credit Card", "General"),
-    "Medical" to listOf("Pharmacy & Medicines", "Doctors & Hospitals", "Lab Tests", "General"),
-    "Dry Fruits" to listOf("Nuts & Seeds", "E-Commerce", "General"),
-    "Recharge" to listOf("Mobile", "DTH", "Fastag", "General"),
-    "Yearly Commitment" to listOf("Annual", "Insurance", "Annual Subscriptions", "Tax", "General"),
-    "Gift" to listOf("Birthday", "Anniversary", "General"),
-    "Office Party" to listOf("Team Lunch", "Snacks", "Celebration", "General"),
-    "Add Income" to listOf("Salary", "Freelance", "Dividends", "General")
+val appCategories = listOf(
+    "Travel",
+    "Veg",
+    "Dairy",
+    "Home Needs",
+    "Food",
+    "Personal Care",
+    "Fruits",
+    "Snacks",
+    "Pooja",
+    "Monthly Commitment",
+    "Stationary",
+    "Groceries",
+    "Toys",
+    "Entertainment",
+    "Vehicle",
+    "Bill Payment",
+    "Medical",
+    "Dry Fruits",
+    "Recharge",
+    "Gift",
+    "Office Party"
 )
+
+val categorySubCategories = appCategories.associateWith { emptyList<String>() }
 
 fun deduceCategory(
     descriptionText: String,
@@ -92,7 +98,7 @@ fun deduceCategory(
     // 2. Definite keyword match on Description (e.g. "Rapido from school" -> "rapido" -> "Travel")
     if (trimmedDesc.isNotBlank()) {
         val found = com.expensetracker.autofetch.parser.CategorizationEngine.findCategory(trimmedDesc)
-        if (found != null) return found.first
+        if (found != null) return found
     }
 
     // 3. Partial match against existing transaction description (user past entered data!)
@@ -108,7 +114,7 @@ fun deduceCategory(
     // 4. Definite keyword match on Merchant (e.g. "Rapido" -> "Travel")
     if (trimmedMerchant.isNotBlank()) {
         val found = com.expensetracker.autofetch.parser.CategorizationEngine.findCategory(trimmedMerchant)
-        if (found != null) return found.first
+        if (found != null) return found
     }
 
     // 5. Exact match against existing transaction merchant (only non-blank exact match)
@@ -128,18 +134,28 @@ fun deduceCategory(
 @Composable
 fun DashboardScreen(
     state: DashboardUiState,
+    isSmsRestrictedBlocked: Boolean = false,
+    onDismissSmsRestrictedDialog: () -> Unit = {},
     onRequestSmsPermission: () -> Unit,
-    onOpenNotificationSettings: () -> Unit,
+    onOpenNotificationSettings: () -> Unit = {},
     onDeleteTransaction: (Long) -> Unit,
-    onAddTransaction: (Double, String, String, String, String, TransactionType, String?, Long) -> Unit,
-    onUpdateTransaction: (TransactionEntity, Double, String, String, String, String, TransactionType, String?, Long) -> Unit,
+    onAddTransaction: (Double, String, String, String, TransactionType, String?, Long) -> Unit,
+    onUpdateTransaction: (TransactionEntity, Double, String, String, String, TransactionType, String?, Long) -> Unit,
     onExportToSheets: () -> Unit,
     onEmailCsv: () -> Unit,
     onSyncToSheets: (android.content.Context, (Boolean) -> Unit) -> Unit,
     onDateFilterSelected: (com.expensetracker.autofetch.ui.viewmodel.DateFilter) -> Unit = {},
     onCustomDateRangeSelected: (Long, Long) -> Unit = { _, _ -> },
-    onSyncSmsInbox: () -> Unit = {}
+    onCategoryFilterSelected: (Set<String>) -> Unit = {},
+    onPivotExcludedCategoriesChanged: (Set<String>) -> Unit = {},
+    onAmountRangeFilterSelected: (Double?, Double?) -> Unit = { _, _ -> },
+    onClearAllFilters: () -> Unit = {},
+    onSyncSmsInbox: () -> Unit = {},
+    profileRefreshKey: Int = 0,
+    onOpenProfile: (() -> Unit)? = null,
+    onOpenMenu: () -> Unit = {}
 ) {
+    val context = LocalContext.current
     val currencyFormat = NumberFormat.getCurrencyInstance(Locale("en", "IN"))
     var showAddDialog by remember { mutableStateOf(false) }
     var showSheetsConfig by remember { mutableStateOf(false) }
@@ -151,6 +167,9 @@ fun DashboardScreen(
     var showSmsConsentDialog by remember { mutableStateOf(false) }
     var showRestrictedSettingsDialog by remember { mutableStateOf(false) }
     var showCustomDateDialog by remember { mutableStateOf(false) }
+    var showAmountRangeDialog by remember { mutableStateOf(false) }
+    var showCategoryFilterDialog by remember { mutableStateOf(false) }
+    var showPivotCategoriesDialog by remember { mutableStateOf(false) }
     var isRefreshing by remember { mutableStateOf(false) }
     val coroutineScope = rememberCoroutineScope()
 
@@ -158,18 +177,23 @@ fun DashboardScreen(
         topBar = {
             TopAppBar(
                 windowInsets = WindowInsets(top = 0.dp),
+                navigationIcon = {
+                    IconButton(onClick = onOpenMenu) {
+                        ProfileMenuAvatar(
+                            profileRefreshKey = profileRefreshKey,
+                            size = 34.dp
+                        )
+                    }
+                },
                 title = {
                     Text(
-                        "Handy Book",
+                        "Expenses",
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onBackground,
                         fontSize = 20.sp
                     )
                 },
                 actions = {
-                    IconButton(onClick = { showProfileDialog = true }) {
-                        Icon(Icons.Default.AccountCircle, contentDescription = "Profile & Account", tint = MaterialTheme.colorScheme.onBackground)
-                    }
                     IconButton(onClick = onExportToSheets) {
                         Icon(Icons.Default.Download, contentDescription = "Export CSV", tint = MaterialTheme.colorScheme.onBackground)
                     }
@@ -240,20 +264,13 @@ fun DashboardScreen(
                     .padding(horizontal = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                // Permission Banner (if either is missing)
-                if (!state.isSmsPermissionGranted || !state.isNotificationListenerEnabled) {
+                // Permission Banner (if SMS permission is missing)
+                if (!state.isSmsPermissionGranted) {
                     item {
                         PermissionCard(
                             hasSms = state.isSmsPermissionGranted,
-                            hasNotificationAccess = state.isNotificationListenerEnabled,
                             onRequestSms = { showSmsConsentDialog = true },
-                            onOpenSettings = {
-                                try {
-                                    onOpenNotificationSettings()
-                                } catch (_: Exception) {
-                                    showRestrictedSettingsDialog = true
-                                }
-                            }
+                            onOpenRestrictedHelp = { showRestrictedSettingsDialog = true }
                         )
                     }
                 }
@@ -265,64 +282,177 @@ fun DashboardScreen(
                         categorySpendList = state.categoryBreakdown,
                         totalSpent = state.totalExpenseMonth,
                         currencyFormat = currencyFormat,
+                        excludedCount = if (state.selectedCategories.isEmpty()) state.pivotExcludedCategories.size else 0,
+                        onEditPivotCategories = { showPivotCategoriesDialog = true },
                         onClick = { showOverallCategoryDialog = true }
                     )
                 }
 
-                // Recent Transactions Header
+                // Recent Transactions Header & Filters
                 item {
-                    Row(
+                    Column(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text(
-                            "Transaction Details",
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onBackground
-                        )
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            var expandedFilter by remember { mutableStateOf(false) }
-                            Box {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                "Transaction Details",
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onBackground
+                            )
+                            Text(
+                                "${state.transactions.size} records",
+                                fontSize = 12.sp,
+                                color = Color.Gray
+                            )
+                        }
+
+                        // Filter Chips and Clear Row
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            // Filter Chips Row: Date Filter, Category Filter, Amount Range Filter
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                // 1. Date Filter Dropdown
+                                var expandedDateFilter by remember { mutableStateOf(false) }
+                                Box {
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = MaterialTheme.colorScheme.surfaceVariant,
+                                        modifier = Modifier.clickable { expandedDateFilter = true }
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                        ) {
+                                            Icon(Icons.Default.CalendarToday, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(12.dp))
+                                            Text(state.selectedFilter.label, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                                            Icon(Icons.Default.ArrowDropDown, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(14.dp))
+                                        }
+                                    }
+                                    DropdownMenu(
+                                        expanded = expandedDateFilter,
+                                        onDismissRequest = { expandedDateFilter = false }
+                                    ) {
+                                        com.expensetracker.autofetch.ui.viewmodel.DateFilter.entries.forEach { filter ->
+                                            DropdownMenuItem(
+                                                text = { Text(filter.label) },
+                                                onClick = {
+                                                    if (filter == com.expensetracker.autofetch.ui.viewmodel.DateFilter.CUSTOM) {
+                                                        showCustomDateDialog = true
+                                                    } else {
+                                                        onDateFilterSelected(filter)
+                                                    }
+                                                    expandedDateFilter = false
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+
+                                // 2. Category Filter Multi-Select Chip
+                                val isCategoryActive = state.selectedCategories.isNotEmpty()
+                                val categoryLabel = when {
+                                    state.selectedCategories.isEmpty() -> "Category"
+                                    state.selectedCategories.size == 1 -> state.selectedCategories.first()
+                                    else -> "${state.selectedCategories.size} Categories"
+                                }
                                 Surface(
                                     shape = RoundedCornerShape(12.dp),
-                                    color = MaterialTheme.colorScheme.surfaceVariant,
-                                    modifier = Modifier.clickable { expandedFilter = true }
+                                    color = if (isCategoryActive) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                                    modifier = Modifier.clickable { showCategoryFilterDialog = true }
                                 ) {
                                     Row(
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(2.dp)
                                     ) {
-                                        Text(state.selectedFilter.label, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                                        Icon(Icons.Default.ArrowDropDown, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
+                                        Text(
+                                            categoryLabel,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (isCategoryActive) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.primary
+                                        )
+                                        Icon(
+                                            Icons.Default.ArrowDropDown,
+                                            contentDescription = null,
+                                            tint = if (isCategoryActive) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(14.dp)
+                                        )
                                     }
                                 }
-                                DropdownMenu(
-                                    expanded = expandedFilter,
-                                    onDismissRequest = { expandedFilter = false }
+
+                                // 3. Amount Range Filter
+                                val isAmountActive = state.minAmount != null || state.maxAmount != null
+                                val amountLabel = when {
+                                    state.minAmount != null && state.maxAmount != null -> "₹${state.minAmount.toInt()}-₹${state.maxAmount.toInt()}"
+                                    state.minAmount != null -> "≥ ₹${state.minAmount.toInt()}"
+                                    state.maxAmount != null -> "≤ ₹${state.maxAmount.toInt()}"
+                                    else -> "Amount"
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (isAmountActive) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                                    modifier = Modifier.clickable { showAmountRangeDialog = true }
                                 ) {
-                                    com.expensetracker.autofetch.ui.viewmodel.DateFilter.entries.forEach { filter ->
-                                        DropdownMenuItem(
-                                            text = { Text(filter.label) },
-                                            onClick = {
-                                                if (filter == com.expensetracker.autofetch.ui.viewmodel.DateFilter.CUSTOM) {
-                                                    showCustomDateDialog = true
-                                                } else {
-                                                    onDateFilterSelected(filter)
-                                                }
-                                                expandedFilter = false
-                                            }
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        Text(
+                                            amountLabel,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (isAmountActive) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.primary
+                                        )
+                                        Icon(
+                                            Icons.Default.ArrowDropDown,
+                                            contentDescription = null,
+                                            tint = if (isAmountActive) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(14.dp)
                                         )
                                     }
                                 }
                             }
-                            Text(
-                                "${state.transactions.size} records",
-                                fontSize = 12.sp,
-                                color = Color.Gray
-                            )
+
+                            // Clear Filters Button in the next line with less linespace
+                            val hasAnyFilter = state.selectedCategories.isNotEmpty() || state.minAmount != null || state.maxAmount != null || state.selectedFilter != com.expensetracker.autofetch.ui.viewmodel.DateFilter.THIS_MONTH
+                            if (hasAnyFilter) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Start
+                                ) {
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = ExpenseRed.copy(alpha = 0.12f),
+                                        modifier = Modifier.clickable { onClearAllFilters() }
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                        ) {
+                                            Icon(Icons.Default.Close, contentDescription = "Clear Filters", tint = ExpenseRed, modifier = Modifier.size(12.dp))
+                                            Text("Clear All Filters", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = ExpenseRed)
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -360,7 +490,7 @@ fun DashboardScreen(
 
     if (showAddDialog) {
         AddTransactionDialog(
-            existingTransactions = state.transactions,
+            existingTransactions = state.allTransactions,
             onDismiss = { showAddDialog = false },
             onAdd = onAddTransaction
         )
@@ -383,12 +513,12 @@ fun DashboardScreen(
     editingTransaction?.let { tx ->
         EditTransactionDialog(
             transaction = tx,
-            existingTransactions = state.transactions,
+            existingTransactions = state.allTransactions,
             onDismiss = { editingTransaction = null },
             onDelete = onDeleteTransaction,
             onAdd = onAddTransaction,
-            onSave = { amount, merchant, category, subCategory, description, type, account, newTimestamp ->
-                onUpdateTransaction(tx, amount, merchant, category, subCategory, description, type, account, newTimestamp)
+            onSave = { amount, merchant, category, description, type, account, newTimestamp ->
+                onUpdateTransaction(tx, amount, merchant, category, description, type, account, newTimestamp)
             }
         )
     }
@@ -418,36 +548,71 @@ fun DashboardScreen(
             containerColor = Color.White,
             title = { Text("Overall Category Spends", fontWeight = FontWeight.Bold, color = Color(0xFF0F172A)) },
             text = {
-                LazyColumn(
-                    modifier = Modifier.fillMaxWidth().height(350.dp),
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    items(sortedCategories, key = { it.category }) { cat ->
-                        Card(
-                            shape = RoundedCornerShape(8.dp),
-                            colors = CardDefaults.cardColors(containerColor = Color(0xFFF8FAFC)),
+                    if (state.selectedCategories.isEmpty() && state.pivotExcludedCategories.isNotEmpty()) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = Color(0xFFEEF2FF),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable {
                                     showOverallCategoryDialog = false
-                                    drillingCategory = cat.category
+                                    showPivotCategoriesDialog = true
                                 }
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(12.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                            Text(
+                                text = "Excluded from Pivot: ${state.pivotExcludedCategories.sorted().joinToString(", ")} • Tap to edit",
+                                fontSize = 11.sp,
+                                color = Color(0xFF4338CA),
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                            )
+                        }
+                    }
+                    LazyColumn(
+                        modifier = Modifier.fillMaxWidth().height(330.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(sortedCategories, key = { it.category }) { cat ->
+                            Card(
+                                shape = RoundedCornerShape(8.dp),
+                                colors = CardDefaults.cardColors(containerColor = Color(0xFFF8FAFC)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        showOverallCategoryDialog = false
+                                        drillingCategory = cat.category
+                                    }
                             ) {
-                                Text(cat.category, fontWeight = FontWeight.Medium, color = Color(0xFF0F172A), fontSize = 14.sp)
-                                Text(currencyFormat.format(cat.totalAmount), fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary, fontSize = 14.sp)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(cat.category, fontWeight = FontWeight.Medium, color = Color(0xFF0F172A), fontSize = 14.sp)
+                                    Text(currencyFormat.format(cat.totalAmount), fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary, fontSize = 14.sp)
+                                }
                             }
                         }
                     }
                 }
             },
             confirmButton = {
-                Button(onClick = { showOverallCategoryDialog = false }) {
-                    Text("Close")
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = {
+                            showOverallCategoryDialog = false
+                            showPivotCategoriesDialog = true
+                        }
+                    ) {
+                        Text("Pivot Categories")
+                    }
+                    Button(onClick = { showOverallCategoryDialog = false }) {
+                        Text("Close")
+                    }
                 }
             },
             shape = RoundedCornerShape(24.dp)
@@ -461,10 +626,13 @@ fun DashboardScreen(
         )
     }
 
-    if (showRestrictedSettingsDialog) {
+    if (showRestrictedSettingsDialog || isSmsRestrictedBlocked) {
         RestrictedSettingsDialog(
             context = androidx.compose.ui.platform.LocalContext.current,
-            onDismiss = { showRestrictedSettingsDialog = false }
+            onDismiss = {
+                showRestrictedSettingsDialog = false
+                onDismissSmsRestrictedDialog()
+            }
         )
     }
 
@@ -473,6 +641,45 @@ fun DashboardScreen(
             onDismiss = { showCustomDateDialog = false },
             onConfirm = { start, end ->
                 onCustomDateRangeSelected(start, end)
+            }
+        )
+    }
+
+    if (showAmountRangeDialog) {
+        AmountRangeFilterDialog(
+            initialMin = state.minAmount,
+            initialMax = state.maxAmount,
+            onDismiss = { showAmountRangeDialog = false },
+            onConfirm = { min, max ->
+                onAmountRangeFilterSelected(min, max)
+            }
+        )
+    }
+
+    if (showCategoryFilterDialog) {
+        CategoryMultiSelectDialog(
+            allCategories = categorySubCategories.keys.sortedWith(String.CASE_INSENSITIVE_ORDER),
+            initialSelected = state.selectedCategories,
+            onDismiss = { showCategoryFilterDialog = false },
+            onConfirm = { selected ->
+                onCategoryFilterSelected(selected)
+            }
+        )
+    }
+
+    if (showPivotCategoriesDialog) {
+        val allPivotCategories = remember(state.allTransactions) {
+            (categorySubCategories.keys + state.allTransactions.map { it.category.trim() }.filter { it.isNotBlank() })
+                .map { it.trim() }
+                .distinctBy { it.lowercase() }
+                .sortedWith(String.CASE_INSENSITIVE_ORDER)
+        }
+        PivotCategoriesDialog(
+            allCategories = allPivotCategories,
+            excludedCategories = state.pivotExcludedCategories,
+            onDismiss = { showPivotCategoriesDialog = false },
+            onApplyExcluded = { newExcluded ->
+                onPivotExcludedCategoriesChanged(newExcluded)
             }
         )
     }
@@ -609,7 +816,7 @@ val customTextFieldShape = RoundedCornerShape(12.dp)
 fun AddTransactionDialog(
     existingTransactions: List<TransactionEntity>,
     onDismiss: () -> Unit,
-    onAdd: (Double, String, String, String, String, TransactionType, String?, Long) -> Unit
+    onAdd: (Double, String, String, String, TransactionType, String?, Long) -> Unit
 ) {
     var amountText by remember { mutableStateOf("") }
     var merchantText by remember { mutableStateOf("") }
@@ -636,10 +843,12 @@ fun AddTransactionDialog(
 
     // Split items list
     data class SplitItem(
+        val id: Long,
         val amount: String = "",
         val description: String = "",
         val category: String = categoryText
     )
+    var nextSplitId by remember { mutableLongStateOf(0L) }
     val splitItems = remember { mutableStateListOf<SplitItem>() }
 
     val previousMerchants = remember(existingTransactions) {
@@ -786,7 +995,11 @@ fun AddTransactionDialog(
                 }
 
                 val previousDescriptions = remember(existingTransactions) {
-                    existingTransactions.map { it.description }.distinct().filter { it.isNotBlank() }.sortedWith(String.CASE_INSENSITIVE_ORDER)
+                    existingTransactions
+                        .map { it.description.trim() }
+                        .filter { it.isNotBlank() }
+                        .distinctBy { it.lowercase() }
+                        .sortedWith(String.CASE_INSENSITIVE_ORDER)
                 }
 
                 // Main Description with suggestions (Above Category)
@@ -924,7 +1137,7 @@ fun AddTransactionDialog(
                     ) {
                         Text("Split into Sub-Items", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = Color(0xFF047857))
                         TextButton(onClick = { 
-                            splitItems.add(SplitItem("", "")) 
+                            splitItems.add(SplitItem(id = nextSplitId++, amount = "", description = "", category = categoryText)) 
                         }) {
                             Text("+ Add Split", fontWeight = FontWeight.Bold)
                         }
@@ -935,145 +1148,156 @@ fun AddTransactionDialog(
                 val sumSplits = splitItems.sumOf { it.amount.toDoubleOrNull() ?: 0.0 }
 
                 splitItems.forEachIndexed { index, item ->
-                    Card(
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text("Split #${index + 1}", fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                                IconButton(onClick = { splitItems.removeAt(index) }) {
-                                    Icon(Icons.Default.Delete, contentDescription = "Remove Split", tint = ExpenseRed)
+                    key(item.id) {
+                        val updateSplit: ((SplitItem) -> SplitItem) -> Unit = { transform ->
+                            val currentIdx = splitItems.indexOfFirst { it.id == item.id }
+                            if (currentIdx >= 0) {
+                                splitItems[currentIdx] = transform(splitItems[currentIdx])
+                            }
+                        }
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text("Split #${index + 1}", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                    IconButton(onClick = {
+                                        val currentIdx = splitItems.indexOfFirst { it.id == item.id }
+                                        if (currentIdx >= 0) splitItems.removeAt(currentIdx)
+                                    }) {
+                                        Icon(Icons.Default.Delete, contentDescription = "Remove Split", tint = ExpenseRed)
+                                    }
                                 }
-                            }
-                            OutlinedTextField(
-                                value = item.amount,
-                                onValueChange = { splitItems[index] = item.copy(amount = it) },
-                                label = { Text("Split Amount (₹)") },
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                singleLine = true,
-                                shape = customTextFieldShape,
-                                colors = customTextFieldColors(),
-                                modifier = Modifier.fillMaxWidth()
-                            )
-
-                            // Description with suggestions
-                            var expandedSplitDesc by remember(index) { mutableStateOf(false) }
-                            var showAllSplitDesc by remember(index) { mutableStateOf(false) }
-                            val filteredSplitDesc = remember(previousDescriptions, item.description, showAllSplitDesc) {
-                                if (showAllSplitDesc || item.description.isBlank()) previousDescriptions
-                                else previousDescriptions.filter { it.contains(item.description, ignoreCase = true) }.sortedWith(String.CASE_INSENSITIVE_ORDER)
-                            }
-                            Box(modifier = Modifier.fillMaxWidth()) {
                                 OutlinedTextField(
-                                    value = item.description,
-                                    onValueChange = { desc ->
-                                        showAllSplitDesc = false
-                                        expandedSplitDesc = desc.isNotBlank() && previousDescriptions.any { d -> d.contains(desc, ignoreCase = true) }
-                                        val inferredCat = deduceCategory(desc, "", existingTransactions) ?: item.category
-                                        splitItems[index] = item.copy(description = desc, category = inferredCat)
-                                    },
-                                    label = { Text("Description") },
-                                    trailingIcon = {
-                                        IconButton(onClick = { 
-                                            if (expandedSplitDesc) {
-                                                expandedSplitDesc = false
-                                                showAllSplitDesc = false
-                                            } else {
-                                                showAllSplitDesc = true
-                                                expandedSplitDesc = true
-                                            }
-                                        }) {
-                                            Icon(Icons.Default.ArrowDropDown, contentDescription = null)
-                                        }
-                                    },
+                                    value = item.amount,
+                                    onValueChange = { newAmt -> updateSplit { it.copy(amount = newAmt) } },
+                                    label = { Text("Split Amount (₹)") },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                                     singleLine = true,
                                     shape = customTextFieldShape,
                                     colors = customTextFieldColors(),
                                     modifier = Modifier.fillMaxWidth()
                                 )
-                                if (filteredSplitDesc.isNotEmpty()) {
-                                    DropdownMenu(
-                                        expanded = expandedSplitDesc,
-                                        onDismissRequest = { 
-                                            expandedSplitDesc = false 
+
+                                // Description with suggestions
+                                var expandedSplitDesc by remember(item.id) { mutableStateOf(false) }
+                                var showAllSplitDesc by remember(item.id) { mutableStateOf(false) }
+                                val filteredSplitDesc = remember(previousDescriptions, item.description, showAllSplitDesc) {
+                                    if (showAllSplitDesc || item.description.isBlank()) previousDescriptions
+                                    else previousDescriptions.filter { it.contains(item.description, ignoreCase = true) }.sortedWith(String.CASE_INSENSITIVE_ORDER)
+                                }
+                                Box(modifier = Modifier.fillMaxWidth()) {
+                                    OutlinedTextField(
+                                        value = item.description,
+                                        onValueChange = { desc ->
                                             showAllSplitDesc = false
+                                            expandedSplitDesc = desc.isNotBlank() && previousDescriptions.any { d -> d.contains(desc, ignoreCase = true) }
+                                            val inferredCat = deduceCategory(desc, "", existingTransactions) ?: item.category
+                                            updateSplit { it.copy(description = desc, category = inferredCat) }
                                         },
-                                        properties = PopupProperties(focusable = false),
-                                        modifier = Modifier.fillMaxWidth(0.8f).heightIn(max = 280.dp)
-                                    ) {
-                                        filteredSplitDesc.forEach { desc ->
-                                            DropdownMenuItem(
-                                                text = { Text(desc) },
-                                                onClick = {
-                                                    val inferredCat = deduceCategory(desc, "", existingTransactions) ?: item.category
-                                                    splitItems[index] = item.copy(description = desc, category = inferredCat)
+                                        label = { Text("Description") },
+                                        trailingIcon = {
+                                            IconButton(onClick = { 
+                                                if (expandedSplitDesc) {
                                                     expandedSplitDesc = false
                                                     showAllSplitDesc = false
+                                                } else {
+                                                    showAllSplitDesc = true
+                                                    expandedSplitDesc = true
                                                 }
-                                            )
+                                            }) {
+                                                Icon(Icons.Default.ArrowDropDown, contentDescription = null)
+                                            }
+                                        },
+                                        singleLine = true,
+                                        shape = customTextFieldShape,
+                                        colors = customTextFieldColors(),
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    if (filteredSplitDesc.isNotEmpty()) {
+                                        DropdownMenu(
+                                            expanded = expandedSplitDesc,
+                                            onDismissRequest = { 
+                                                expandedSplitDesc = false 
+                                                showAllSplitDesc = false
+                                            },
+                                            properties = PopupProperties(focusable = false),
+                                            modifier = Modifier.fillMaxWidth(0.8f).heightIn(max = 280.dp)
+                                        ) {
+                                            filteredSplitDesc.forEach { desc ->
+                                                DropdownMenuItem(
+                                                    text = { Text(desc) },
+                                                    onClick = {
+                                                        val inferredCat = deduceCategory(desc, "", existingTransactions) ?: item.category
+                                                        updateSplit { it.copy(description = desc, category = inferredCat) }
+                                                        expandedSplitDesc = false
+                                                        showAllSplitDesc = false
+                                                    }
+                                                )
+                                            }
                                         }
                                     }
                                 }
-                            }
 
-                            // Category with dropdown
-                            var expandedSplitCat by remember(index) { mutableStateOf(false) }
-                            var showAllSplitCat by remember(index) { mutableStateOf(false) }
-                            val filteredSplitCat = remember(allCategories, item.category, showAllSplitCat) {
-                                if (showAllSplitCat || item.category.isBlank()) allCategories
-                                else allCategories.filter { it.contains(item.category, ignoreCase = true) }
-                            }
-                            Box(modifier = Modifier.fillMaxWidth()) {
-                                OutlinedTextField(
-                                    value = item.category,
-                                    onValueChange = { 
-                                        showAllSplitCat = false
-                                        expandedSplitCat = it.isNotBlank() && allCategories.any { c -> c.contains(it, ignoreCase = true) }
-                                        splitItems[index] = item.copy(category = it) 
-                                    },
-                                    label = { Text("Category") },
-                                    trailingIcon = {
-                                        IconButton(onClick = { 
-                                            if (expandedSplitCat) {
-                                                expandedSplitCat = false
-                                                showAllSplitCat = false
-                                            } else {
-                                                showAllSplitCat = true
-                                                expandedSplitCat = true
-                                            }
-                                        }) {
-                                            Icon(Icons.Default.ArrowDropDown, contentDescription = null)
-                                        }
-                                    },
-                                    singleLine = true,
-                                    shape = customTextFieldShape,
-                                    colors = customTextFieldColors(),
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                                if (filteredSplitCat.isNotEmpty()) {
-                                    DropdownMenu(
-                                        expanded = expandedSplitCat,
-                                        onDismissRequest = { 
-                                            expandedSplitCat = false 
+                                // Category with dropdown
+                                var expandedSplitCat by remember(item.id) { mutableStateOf(false) }
+                                var showAllSplitCat by remember(item.id) { mutableStateOf(false) }
+                                val filteredSplitCat = remember(allCategories, item.category, showAllSplitCat) {
+                                    if (showAllSplitCat || item.category.isBlank()) allCategories
+                                    else allCategories.filter { it.contains(item.category, ignoreCase = true) }
+                                }
+                                Box(modifier = Modifier.fillMaxWidth()) {
+                                    OutlinedTextField(
+                                        value = item.category,
+                                        onValueChange = { newCat ->
                                             showAllSplitCat = false
+                                            expandedSplitCat = newCat.isNotBlank() && allCategories.any { c -> c.contains(newCat, ignoreCase = true) }
+                                            updateSplit { it.copy(category = newCat) }
                                         },
-                                        properties = PopupProperties(focusable = false),
-                                        modifier = Modifier.fillMaxWidth(0.8f).heightIn(max = 280.dp)
-                                    ) {
-                                        filteredSplitCat.forEach { cat ->
-                                            DropdownMenuItem(
-                                                text = { Text(cat) },
-                                                onClick = {
-                                                    splitItems[index] = item.copy(category = cat)
+                                        label = { Text("Category") },
+                                        trailingIcon = {
+                                            IconButton(onClick = { 
+                                                if (expandedSplitCat) {
                                                     expandedSplitCat = false
                                                     showAllSplitCat = false
+                                                } else {
+                                                    showAllSplitCat = true
+                                                    expandedSplitCat = true
                                                 }
-                                            )
+                                            }) {
+                                                Icon(Icons.Default.ArrowDropDown, contentDescription = null)
+                                            }
+                                        },
+                                        singleLine = true,
+                                        shape = customTextFieldShape,
+                                        colors = customTextFieldColors(),
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    if (filteredSplitCat.isNotEmpty()) {
+                                        DropdownMenu(
+                                            expanded = expandedSplitCat,
+                                            onDismissRequest = { 
+                                                expandedSplitCat = false 
+                                                showAllSplitCat = false
+                                            },
+                                            properties = PopupProperties(focusable = false),
+                                            modifier = Modifier.fillMaxWidth(0.8f).heightIn(max = 280.dp)
+                                        ) {
+                                            filteredSplitCat.forEach { cat ->
+                                                DropdownMenuItem(
+                                                    text = { Text(cat) },
+                                                    onClick = {
+                                                        updateSplit { it.copy(category = cat) }
+                                                        expandedSplitCat = false
+                                                        showAllSplitCat = false
+                                                    }
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -1084,7 +1308,7 @@ fun AddTransactionDialog(
 
                 if (splitItems.isNotEmpty()) {
                     OutlinedButton(
-                        onClick = { splitItems.add(SplitItem("", "")) },
+                        onClick = { splitItems.add(SplitItem(id = nextSplitId++, amount = "", description = "", category = categoryText)) },
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text("+ Add Split")
@@ -1137,7 +1361,6 @@ fun AddTransactionDialog(
                                     splitAmount,
                                     merchant,
                                     split.category.trim().ifBlank { categoryText.trim() },
-                                    "General",
                                     split.description.trim().ifBlank { descToSave },
                                     finalType,
                                     account,
@@ -1153,7 +1376,6 @@ fun AddTransactionDialog(
                                 amount,
                                 merchant,
                                 categoryText.trim(),
-                                "General",
                                 descToSave,
                                 finalType,
                                 account,
@@ -1323,8 +1545,8 @@ fun EditTransactionDialog(
     existingTransactions: List<TransactionEntity>,
     onDismiss: () -> Unit,
     onDelete: (Long) -> Unit,
-    onAdd: (Double, String, String, String, String, TransactionType, String?, Long) -> Unit,
-    onSave: (Double, String, String, String, String, TransactionType, String?, Long) -> Unit
+    onAdd: (Double, String, String, String, TransactionType, String?, Long) -> Unit,
+    onSave: (Double, String, String, String, TransactionType, String?, Long) -> Unit
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     var amountText by remember { mutableStateOf(transaction.amount.toString()) }
@@ -1370,10 +1592,12 @@ fun EditTransactionDialog(
     }
 
     data class SplitItem(
+        val id: Long,
         val amount: String = "",
         val description: String = "",
         val category: String = categoryText
     )
+    var nextSplitId by remember { mutableLongStateOf(0L) }
     val splitItems = remember { mutableStateListOf<SplitItem>() }
 
     AlertDialog(
@@ -1513,7 +1737,11 @@ fun EditTransactionDialog(
 
                 // If no split items, show main Category & Sub-Category
                 val previousDescriptions = remember(existingTransactions) {
-                    existingTransactions.map { it.description }.distinct().filter { it.isNotBlank() }.sortedWith(String.CASE_INSENSITIVE_ORDER)
+                    existingTransactions
+                        .map { it.description.trim() }
+                        .filter { it.isNotBlank() }
+                        .distinctBy { it.lowercase() }
+                        .sortedWith(String.CASE_INSENSITIVE_ORDER)
                 }
 
                 // Main Description with suggestions (Above Category)
@@ -1654,7 +1882,7 @@ fun EditTransactionDialog(
                     ) {
                         Text("Split into Sub-Items", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = Color(0xFF047857))
                         TextButton(onClick = { 
-                            splitItems.add(SplitItem("", "")) 
+                            splitItems.add(SplitItem(id = nextSplitId++, amount = "", description = "", category = categoryText)) 
                         }) {
                             Text("+ Add Split", fontWeight = FontWeight.Bold)
                         }
@@ -1665,146 +1893,157 @@ fun EditTransactionDialog(
                 val sumSplits = splitItems.sumOf { it.amount.toDoubleOrNull() ?: 0.0 }
 
                 splitItems.forEachIndexed { index, item ->
-                    Card(
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text("Split #${index + 1}", fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                                IconButton(onClick = { splitItems.removeAt(index) }) {
-                                    Icon(Icons.Default.Delete, contentDescription = "Remove Split", tint = ExpenseRed)
+                    key(item.id) {
+                        val updateSplit: ((SplitItem) -> SplitItem) -> Unit = { transform ->
+                            val currentIdx = splitItems.indexOfFirst { it.id == item.id }
+                            if (currentIdx >= 0) {
+                                splitItems[currentIdx] = transform(splitItems[currentIdx])
+                            }
+                        }
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text("Split #${index + 1}", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                    IconButton(onClick = {
+                                        val currentIdx = splitItems.indexOfFirst { it.id == item.id }
+                                        if (currentIdx >= 0) splitItems.removeAt(currentIdx)
+                                    }) {
+                                        Icon(Icons.Default.Delete, contentDescription = "Remove Split", tint = ExpenseRed)
+                                    }
                                 }
-                            }
-                            OutlinedTextField(
-                                value = item.amount,
-                                onValueChange = { splitItems[index] = item.copy(amount = it) },
-                                label = { Text("Split Amount (₹)") },
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                singleLine = true,
-                                shape = customTextFieldShape,
-                                colors = customTextFieldColors(),
-                                modifier = Modifier.fillMaxWidth()
-                            )
-
-                            // Description with suggestions
-                            var expandedSplitDesc by remember(index) { mutableStateOf(false) }
-                            var showAllSplitDesc by remember(index) { mutableStateOf(false) }
-                            val filteredSplitDesc = remember(previousDescriptions, item.description, showAllSplitDesc) {
-                                if (showAllSplitDesc || item.description.isBlank()) previousDescriptions
-                                else previousDescriptions.filter { it.contains(item.description, ignoreCase = true) }.sortedWith(String.CASE_INSENSITIVE_ORDER)
-                            }
-                            Box(modifier = Modifier.fillMaxWidth()) {
                                 OutlinedTextField(
-                                    value = item.description,
-                                    onValueChange = { desc ->
-                                        showAllSplitDesc = false
-                                        expandedSplitDesc = desc.isNotBlank() && previousDescriptions.any { d -> d.contains(desc, ignoreCase = true) }
-                                        val inferredCat = deduceCategory(desc, "", existingTransactions) ?: item.category
-                                        splitItems[index] = item.copy(description = desc, category = inferredCat)
-                                    },
-                                    label = { Text("Description") },
-                                    trailingIcon = {
-                                        IconButton(onClick = { 
-                                            if (expandedSplitDesc) {
-                                                expandedSplitDesc = false
-                                                showAllSplitDesc = false
-                                            } else {
-                                                showAllSplitDesc = true
-                                                expandedSplitDesc = true
-                                            }
-                                        }) {
-                                            Icon(Icons.Default.ArrowDropDown, contentDescription = null)
-                                        }
-                                    },
+                                    value = item.amount,
+                                    onValueChange = { newAmt -> updateSplit { it.copy(amount = newAmt) } },
+                                    label = { Text("Split Amount (₹)") },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                                     singleLine = true,
                                     shape = customTextFieldShape,
                                     colors = customTextFieldColors(),
                                     modifier = Modifier.fillMaxWidth()
                                 )
-                                if (filteredSplitDesc.isNotEmpty()) {
-                                    DropdownMenu(
-                                        expanded = expandedSplitDesc,
-                                        onDismissRequest = { 
-                                            expandedSplitDesc = false 
+
+                                // Description with suggestions
+                                var expandedSplitDesc by remember(item.id) { mutableStateOf(false) }
+                                var showAllSplitDesc by remember(item.id) { mutableStateOf(false) }
+                                val filteredSplitDesc = remember(previousDescriptions, item.description, showAllSplitDesc) {
+                                    if (showAllSplitDesc || item.description.isBlank()) previousDescriptions
+                                    else previousDescriptions.filter { it.contains(item.description, ignoreCase = true) }.sortedWith(String.CASE_INSENSITIVE_ORDER)
+                                }
+                                Box(modifier = Modifier.fillMaxWidth()) {
+                                    OutlinedTextField(
+                                        value = item.description,
+                                        onValueChange = { desc ->
                                             showAllSplitDesc = false
+                                            expandedSplitDesc = desc.isNotBlank() && previousDescriptions.any { d -> d.contains(desc, ignoreCase = true) }
+                                            val inferredCat = deduceCategory(desc, "", existingTransactions) ?: item.category
+                                            updateSplit { it.copy(description = desc, category = inferredCat) }
                                         },
-                                        properties = PopupProperties(focusable = false),
-                                        modifier = Modifier.fillMaxWidth(0.8f).heightIn(max = 280.dp)
-                                    ) {
-                                        filteredSplitDesc.forEach { desc ->
-                                            DropdownMenuItem(
-                                                text = { Text(desc) },
-                                                onClick = {
-                                                    val inferredCat = deduceCategory(desc, "", existingTransactions) ?: item.category
-                                                    splitItems[index] = item.copy(description = desc, category = inferredCat)
+                                        label = { Text("Description") },
+                                        trailingIcon = {
+                                            IconButton(onClick = { 
+                                                if (expandedSplitDesc) {
                                                     expandedSplitDesc = false
                                                     showAllSplitDesc = false
+                                                } else {
+                                                    showAllSplitDesc = true
+                                                    expandedSplitDesc = true
                                                 }
-                                            )
+                                            }) {
+                                                Icon(Icons.Default.ArrowDropDown, contentDescription = null)
+                                            }
+                                        },
+                                        singleLine = true,
+                                        shape = customTextFieldShape,
+                                        colors = customTextFieldColors(),
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    if (filteredSplitDesc.isNotEmpty()) {
+                                        DropdownMenu(
+                                            expanded = expandedSplitDesc,
+                                            onDismissRequest = { 
+                                                expandedSplitDesc = false 
+                                                showAllSplitDesc = false
+                                            },
+                                            properties = PopupProperties(focusable = false),
+                                            modifier = Modifier.fillMaxWidth(0.8f).heightIn(max = 280.dp)
+                                        ) {
+                                            filteredSplitDesc.forEach { desc ->
+                                                DropdownMenuItem(
+                                                    text = { Text(desc) },
+                                                    onClick = {
+                                                        val inferredCat = deduceCategory(desc, "", existingTransactions) ?: item.category
+                                                        updateSplit { it.copy(description = desc, category = inferredCat) }
+                                                        expandedSplitDesc = false
+                                                        showAllSplitDesc = false
+                                                    }
+                                                )
+                                            }
                                         }
                                     }
                                 }
-                            }
 
-                            // Split Category with dropdown
-                            var expandedSplitCat by remember(index) { mutableStateOf(false) }
-                            var showAllSplitCat by remember(index) { mutableStateOf(false) }
-                            val allCategories = remember { categorySubCategories.keys.sortedWith(String.CASE_INSENSITIVE_ORDER) }
-                            val filteredSplitCat = remember(allCategories, item.category, showAllSplitCat) {
-                                if (showAllSplitCat || item.category.isBlank()) allCategories
-                                else allCategories.filter { it.contains(item.category, ignoreCase = true) }
-                            }
-                            Box(modifier = Modifier.fillMaxWidth()) {
-                                OutlinedTextField(
-                                    value = item.category,
-                                    onValueChange = { 
-                                        showAllSplitCat = false
-                                        expandedSplitCat = it.isNotBlank() && allCategories.any { c -> c.contains(it, ignoreCase = true) }
-                                        splitItems[index] = item.copy(category = it) 
-                                    },
-                                    label = { Text("Category") },
-                                    trailingIcon = {
-                                        IconButton(onClick = { 
-                                            if (expandedSplitCat) {
-                                                expandedSplitCat = false
-                                                showAllSplitCat = false
-                                            } else {
-                                                showAllSplitCat = true
-                                                expandedSplitCat = true
-                                            }
-                                        }) {
-                                            Icon(Icons.Default.ArrowDropDown, contentDescription = null)
-                                        }
-                                    },
-                                    singleLine = true,
-                                    shape = customTextFieldShape,
-                                    colors = customTextFieldColors(),
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                                if (filteredSplitCat.isNotEmpty()) {
-                                    DropdownMenu(
-                                        expanded = expandedSplitCat,
-                                        onDismissRequest = { 
-                                            expandedSplitCat = false 
+                                // Split Category with dropdown
+                                var expandedSplitCat by remember(item.id) { mutableStateOf(false) }
+                                var showAllSplitCat by remember(item.id) { mutableStateOf(false) }
+                                val allCategories = remember { categorySubCategories.keys.sortedWith(String.CASE_INSENSITIVE_ORDER) }
+                                val filteredSplitCat = remember(allCategories, item.category, showAllSplitCat) {
+                                    if (showAllSplitCat || item.category.isBlank()) allCategories
+                                    else allCategories.filter { it.contains(item.category, ignoreCase = true) }
+                                }
+                                Box(modifier = Modifier.fillMaxWidth()) {
+                                    OutlinedTextField(
+                                        value = item.category,
+                                        onValueChange = { newCat ->
                                             showAllSplitCat = false
+                                            expandedSplitCat = newCat.isNotBlank() && allCategories.any { c -> c.contains(newCat, ignoreCase = true) }
+                                            updateSplit { it.copy(category = newCat) }
                                         },
-                                        properties = PopupProperties(focusable = false),
-                                        modifier = Modifier.fillMaxWidth(0.8f).heightIn(max = 280.dp)
-                                    ) {
-                                        filteredSplitCat.forEach { cat ->
-                                            DropdownMenuItem(
-                                                text = { Text(cat) },
-                                                onClick = {
-                                                    splitItems[index] = item.copy(category = cat)
+                                        label = { Text("Category") },
+                                        trailingIcon = {
+                                            IconButton(onClick = { 
+                                                if (expandedSplitCat) {
                                                     expandedSplitCat = false
                                                     showAllSplitCat = false
+                                                } else {
+                                                    showAllSplitCat = true
+                                                    expandedSplitCat = true
                                                 }
-                                            )
+                                            }) {
+                                                Icon(Icons.Default.ArrowDropDown, contentDescription = null)
+                                            }
+                                        },
+                                        singleLine = true,
+                                        shape = customTextFieldShape,
+                                        colors = customTextFieldColors(),
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    if (filteredSplitCat.isNotEmpty()) {
+                                        DropdownMenu(
+                                            expanded = expandedSplitCat,
+                                            onDismissRequest = { 
+                                                expandedSplitCat = false 
+                                                showAllSplitCat = false
+                                            },
+                                            properties = PopupProperties(focusable = false),
+                                            modifier = Modifier.fillMaxWidth(0.8f).heightIn(max = 280.dp)
+                                        ) {
+                                            filteredSplitCat.forEach { cat ->
+                                                DropdownMenuItem(
+                                                    text = { Text(cat) },
+                                                    onClick = {
+                                                        updateSplit { it.copy(category = cat) }
+                                                        expandedSplitCat = false
+                                                        showAllSplitCat = false
+                                                    }
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -1815,7 +2054,7 @@ fun EditTransactionDialog(
 
                 if (splitItems.isNotEmpty()) {
                     OutlinedButton(
-                        onClick = { splitItems.add(SplitItem("", "", "Food")) },
+                        onClick = { splitItems.add(SplitItem(id = nextSplitId++, amount = "", description = "", category = categoryText)) },
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text("+ Add Split")
@@ -1912,7 +2151,6 @@ fun EditTransactionDialog(
                                     splitAmount,
                                     merchant,
                                     split.category.trim().ifBlank { categoryText.trim() },
-                                    "General",
                                     split.description.trim().ifBlank { descToSave },
                                     finalType,
                                     account,
@@ -1928,7 +2166,6 @@ fun EditTransactionDialog(
                                 amount,
                                 merchant,
                                 categoryText.trim(),
-                                "General",
                                 descToSave,
                                 finalType,
                                 account,
@@ -2040,9 +2277,8 @@ fun CategoryDrillDownDialog(
 @Composable
 fun PermissionCard(
     hasSms: Boolean,
-    hasNotificationAccess: Boolean,
     onRequestSms: () -> Unit,
-    onOpenSettings: () -> Unit
+    onOpenRestrictedHelp: () -> Unit
 ) {
     Card(
         shape = RoundedCornerShape(16.dp),
@@ -2050,14 +2286,14 @@ fun PermissionCard(
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Text(
-                "Setup Auto-Ingestion Permissions",
+                "Enable SMS Auto-Capture",
                 color = Color.White,
                 fontWeight = FontWeight.Bold,
                 fontSize = 15.sp
             )
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                "To auto-capture debit/credit alerts, enable SMS parsing and Notification access.",
+                "Allow SMS permission to automatically detect bank & UPI debit/credit alerts offline.",
                 color = Color(0xFFC7D2FE),
                 fontSize = 13.sp
             )
@@ -2070,13 +2306,11 @@ fun PermissionCard(
                     ) {
                         Text("Grant SMS")
                     }
-                }
-                if (!hasNotificationAccess) {
                     OutlinedButton(
-                        onClick = onOpenSettings,
+                        onClick = onOpenRestrictedHelp,
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFA5B4FC))
                     ) {
-                        Text("Enable Notifications")
+                        Text("Allow Restricted?")
                     }
                 }
             }
@@ -2090,228 +2324,26 @@ fun PermissionCard(
 fun ProfileDialog(
     onDismiss: () -> Unit
 ) {
-    val context = androidx.compose.ui.platform.LocalContext.current
-    var userEmail by remember { mutableStateOf(com.expensetracker.autofetch.data.sync.GoogleSheetsSyncManager.getSavedEmail(context)) }
-    var userName by remember { mutableStateOf(com.expensetracker.autofetch.data.sync.GoogleSheetsSyncManager.getSavedName(context)) }
-
-    val accountManager = android.accounts.AccountManager.get(context)
-    val googleAccounts = remember {
-        try {
-            accountManager.getAccountsByType("com.google")
-        } catch (_: Exception) {
-            emptyArray()
-        }
-    }
-
-    var showAccountPicker by remember { mutableStateOf(false) }
-    var manualEmailInput by remember { mutableStateOf("") }
-    var showManualInput by remember { mutableStateOf(false) }
-
-    val restoreLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri: Uri? ->
-        if (uri != null) {
-            val coroutineScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main)
-            coroutineScope.launch {
-                val dao = AppDatabase.getDatabase(context).transactionDao()
-                val count = DatabaseBackupManager.importTransactions(context, uri, dao)
-                if (count >= 0) {
-                    Toast.makeText(context, "Successfully restored $count transactions!", Toast.LENGTH_SHORT).show()
-                } else {
-                    Toast.makeText(context, "Failed to restore backup.", Toast.LENGTH_SHORT).show()
-                }
-            }
-        }
-    }
-
-    AlertDialog(
+    androidx.compose.ui.window.Dialog(
         onDismissRequest = onDismiss,
-        title = { Text("Profile & Data Backup", fontWeight = FontWeight.Bold, color = Color(0xFF047857)) },
-        text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(vertical = 8.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(16.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(72.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primary),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(Icons.Default.AccountCircle, contentDescription = null, tint = Color.White, modifier = Modifier.size(48.dp))
-                }
-
-                if (userEmail.isBlank()) {
-                    Text(
-                        text = "Sign in with your Google account to sync and manage your profile.",
-                        fontSize = 13.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = androidx.compose.ui.text.style.TextAlign.Center
-                    )
-
-                    if (showManualInput) {
-                        OutlinedTextField(
-                            value = manualEmailInput,
-                            onValueChange = { manualEmailInput = it },
-                            label = { Text("Enter Gmail Address") },
-                            singleLine = true,
-                            shape = customTextFieldShape,
-                            colors = customTextFieldColors(),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Button(
-                            onClick = {
-                                if (manualEmailInput.isNotBlank()) {
-                                    userEmail = manualEmailInput.trim()
-                                    userName = userEmail.substringBefore("@")
-                                        .replaceFirstChar { it.uppercase() }
-                                    com.expensetracker.autofetch.data.sync.GoogleSheetsSyncManager.saveAccount(context, userName, userEmail)
-                                    Toast.makeText(context, "Signed in as $userEmail", Toast.LENGTH_SHORT).show()
-                                }
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF4F46E5)),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text("Confirm Sign-In")
-                        }
-                    } else {
-                        Button(
-                            onClick = {
-                                if (googleAccounts.isNotEmpty()) {
-                                    showAccountPicker = true
-                                } else {
-                                    showManualInput = true
-                                }
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF4F46E5)),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text("Sign in with Google")
-                        }
-                    }
-
-                    if (showAccountPicker && googleAccounts.isNotEmpty()) {
-                        HorizontalDivider()
-                        Text("Select Google Account:", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color.Gray)
-                        googleAccounts.forEach { acc ->
-                            OutlinedButton(
-                                onClick = {
-                                    userEmail = acc.name
-                                    userName = acc.name.substringBefore("@").replaceFirstChar { it.uppercase() }
-                                    com.expensetracker.autofetch.data.sync.GoogleSheetsSyncManager.saveAccount(context, userName, userEmail)
-                                    Toast.makeText(context, "Signed in as $userEmail", Toast.LENGTH_SHORT).show()
-                                    showAccountPicker = false
-                                },
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text(acc.name, fontSize = 13.sp)
-                            }
-                        }
-                    }
-                } else {
-                    Text(
-                        text = userName,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 16.sp,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Text(
-                        text = userEmail,
-                        fontSize = 13.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    OutlinedButton(
-                        onClick = {
-                            userName = ""
-                            userEmail = ""
-                            com.expensetracker.autofetch.data.sync.GoogleSheetsSyncManager.clearAccount(context)
-                            Toast.makeText(context, "Signed out", Toast.LENGTH_SHORT).show()
-                        },
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = ExpenseRed)
-                    ) {
-                        Text("Sign Out")
-                    }
-                }
-
-                HorizontalDivider()
-
-                Text(
-                    text = "Local Database Backup & Restore",
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 14.sp,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Text(
-                    text = "Back up your transactions to Google Drive / file or restore from a previous backup when switching phones.",
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
-                )
-
-                Spacer(modifier = Modifier.height(4.dp))
-
-                Button(
-                    onClick = {
-                        val dao = AppDatabase.getDatabase(context).transactionDao()
-                        val coroutineScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main)
-                        coroutineScope.launch {
-                            val success = DatabaseBackupManager.exportTransactions(context, dao)
-                            if (success) {
-                                Toast.makeText(context, "Backup file created and share sheet opened.", Toast.LENGTH_SHORT).show()
-                            } else {
-                                Toast.makeText(context, "Failed to export backup.", Toast.LENGTH_SHORT).show()
-                            }
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
-                ) {
-                    Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Share / Cloud Backup")
-                }
-
-                Button(
-                    onClick = {
-                        val dao = AppDatabase.getDatabase(context).transactionDao()
-                        val coroutineScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main)
-                        coroutineScope.launch {
-                            DatabaseBackupManager.exportTransactionsLocally(context, dao)
-                        }
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF047857)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Save Local Backup (Downloads)")
-                }
-
-                OutlinedButton(
-                    onClick = {
-                        restoreLauncher.launch(arrayOf("application/json", "*/*"))
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFF4F46E5))
-                ) {
-                    Icon(Icons.Default.Upload, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Restore from Backup")
-                }
-            }
-        },
-        confirmButton = {
-            Button(onClick = onDismiss) {
-                Text("Close")
-            }
-        },
-        shape = RoundedCornerShape(24.dp)
-    )
+        properties = androidx.compose.ui.window.DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
+    ) {
+        ProfileScreen(
+            isSmsGranted = true,
+            isNotificationAccessGranted = true,
+            onBack = onDismiss,
+            onExportAllExcel = {},
+            onEmailAllExcel = {},
+            onSyncSmsInbox = {},
+            onRequestSmsPermission = {},
+            onOpenNotificationSettings = {},
+            onSyncToSheets = { _, cb -> cb(false) },
+            onProfileChanged = {}
+        )
+    }
 }
 
 @Composable
@@ -2523,11 +2555,402 @@ fun CustomDateRangeDialog(
 }
 
 @Composable
+fun AmountRangeFilterDialog(
+    initialMin: Double?,
+    initialMax: Double?,
+    onDismiss: () -> Unit,
+    onConfirm: (Double?, Double?) -> Unit
+) {
+    var minText by remember { mutableStateOf(initialMin?.let { if (it % 1.0 == 0.0) it.toLong().toString() else it.toString() } ?: "") }
+    var maxText by remember { mutableStateOf(initialMax?.let { if (it % 1.0 == 0.0) it.toLong().toString() else it.toString() } ?: "") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Filter by Amount Range", fontWeight = FontWeight.Bold, color = Color(0xFF047857)) },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text("Enter minimum and maximum amount (₹):", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                OutlinedTextField(
+                    value = minText,
+                    onValueChange = { minText = it },
+                    label = { Text("From Amount (Min ₹)") },
+                    placeholder = { Text("e.g. 50") },
+                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                        keyboardType = androidx.compose.ui.text.input.KeyboardType.Number
+                    ),
+                    singleLine = true,
+                    shape = customTextFieldShape,
+                    colors = customTextFieldColors(),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = maxText,
+                    onValueChange = { maxText = it },
+                    label = { Text("To Amount (Max ₹)") },
+                    placeholder = { Text("e.g. 1000") },
+                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                        keyboardType = androidx.compose.ui.text.input.KeyboardType.Number
+                    ),
+                    singleLine = true,
+                    shape = customTextFieldShape,
+                    colors = customTextFieldColors(),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val min = minText.trim().toDoubleOrNull()
+                    val max = maxText.trim().toDoubleOrNull()
+                    onConfirm(min, max)
+                    onDismiss()
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF4F46E5))
+            ) {
+                Text("Apply Filter")
+            }
+        },
+        dismissButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (initialMin != null || initialMax != null) {
+                    TextButton(onClick = {
+                        onConfirm(null, null)
+                        onDismiss()
+                    }) {
+                        Text("Reset", color = ExpenseRed)
+                    }
+                }
+                TextButton(onClick = onDismiss) {
+                    Text("Cancel")
+                }
+            }
+        },
+        shape = RoundedCornerShape(24.dp)
+    )
+}
+
+@Composable
+fun CategoryMultiSelectDialog(
+    allCategories: List<String>,
+    initialSelected: Set<String>,
+    onDismiss: () -> Unit,
+    onConfirm: (Set<String>) -> Unit
+) {
+    var selectedSet by remember { mutableStateOf(initialSelected) }
+    var searchQuery by remember { mutableStateOf("") }
+    val filteredCategories = remember(allCategories, searchQuery) {
+        if (searchQuery.isBlank()) allCategories
+        else allCategories.filter { it.contains(searchQuery.trim(), ignoreCase = true) }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                "Filter by Category",
+                fontWeight = FontWeight.Bold,
+                color = Color(0xFF047857)
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 420.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    placeholder = { Text("Search categories...", fontSize = 13.sp) },
+                    leadingIcon = {
+                        Icon(
+                            Icons.Default.Search,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    },
+                    trailingIcon = {
+                        if (searchQuery.isNotEmpty()) {
+                            IconButton(onClick = { searchQuery = "" }) {
+                                Icon(
+                                    Icons.Default.Close,
+                                    contentDescription = "Clear",
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                    },
+                    singleLine = true,
+                    shape = customTextFieldShape,
+                    colors = customTextFieldColors(),
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        if (selectedSet.isEmpty()) "All categories included" else "${selectedSet.size} of ${allCategories.size} selected",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        TextButton(
+                            onClick = { selectedSet = allCategories.toSet() },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                        ) {
+                            Text("Select All", fontSize = 12.sp)
+                        }
+                        TextButton(
+                            onClick = { selectedSet = emptySet() },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                        ) {
+                            Text("Clear", fontSize = 12.sp, color = ExpenseRed)
+                        }
+                    }
+                }
+
+                HorizontalDivider()
+
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    items(filteredCategories, key = { it }) { cat ->
+                        val isChecked = selectedSet.contains(cat)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    selectedSet = if (isChecked) selectedSet - cat else selectedSet + cat
+                                }
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Checkbox(
+                                checked = isChecked,
+                                onCheckedChange = { checked ->
+                                    selectedSet = if (checked) selectedSet + cat else selectedSet - cat
+                                }
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                cat,
+                                fontSize = 14.sp,
+                                fontWeight = if (isChecked) FontWeight.SemiBold else FontWeight.Normal,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    onConfirm(selectedSet)
+                    onDismiss()
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF4F46E5))
+            ) {
+                Text(if (selectedSet.isEmpty()) "Apply (All)" else "Apply (${selectedSet.size})")
+            }
+        },
+        dismissButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (initialSelected.isNotEmpty()) {
+                    TextButton(onClick = {
+                        onConfirm(emptySet())
+                        onDismiss()
+                    }) {
+                        Text("Reset", color = ExpenseRed)
+                    }
+                }
+                TextButton(onClick = onDismiss) {
+                    Text("Cancel")
+                }
+            }
+        },
+        shape = RoundedCornerShape(24.dp)
+    )
+}
+
+@Composable
+fun PivotCategoriesDialog(
+    allCategories: List<String>,
+    excludedCategories: Set<String>,
+    onDismiss: () -> Unit,
+    onApplyExcluded: (Set<String>) -> Unit
+) {
+    val sortedCategories = remember(allCategories) {
+        allCategories.distinctBy { it.lowercase() }.sortedWith(String.CASE_INSENSITIVE_ORDER)
+    }
+    var selectedSet by remember(sortedCategories, excludedCategories) {
+        mutableStateOf(
+            sortedCategories.filterNot { cat ->
+                excludedCategories.any { it.equals(cat, ignoreCase = true) }
+            }.toSet()
+        )
+    }
+    var searchQuery by remember { mutableStateOf("") }
+    val filteredCategories = remember(sortedCategories, searchQuery) {
+        if (searchQuery.isBlank()) sortedCategories
+        else sortedCategories.filter { it.contains(searchQuery.trim(), ignoreCase = true) }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                "Expense Pivot Categories",
+                fontWeight = FontWeight.Bold,
+                color = Color(0xFF047857)
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 430.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    placeholder = { Text("Search categories...", fontSize = 13.sp) },
+                    leadingIcon = {
+                        Icon(
+                            Icons.Default.Search,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    },
+                    trailingIcon = {
+                        if (searchQuery.isNotEmpty()) {
+                            IconButton(onClick = { searchQuery = "" }) {
+                                Icon(
+                                    Icons.Default.Close,
+                                    contentDescription = "Clear",
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                    },
+                    singleLine = true,
+                    shape = customTextFieldShape,
+                    colors = customTextFieldColors(),
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "${selectedSet.size} of ${sortedCategories.size} selected",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                        TextButton(
+                            onClick = { selectedSet = sortedCategories.toSet() },
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            Text("Select All", fontSize = 12.sp)
+                        }
+                        TextButton(
+                            onClick = {
+                                selectedSet = sortedCategories.filterNot { cat ->
+                                    AppPreferences.DEFAULT_PIVOT_EXCLUDED_CATEGORIES.any {
+                                        it.equals(cat, ignoreCase = true)
+                                    }
+                                }.toSet()
+                            },
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            Text("Reset", fontSize = 12.sp, color = ExpenseRed)
+                        }
+                    }
+                }
+
+                HorizontalDivider()
+
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    items(filteredCategories, key = { it }) { cat ->
+                        val isChecked = selectedSet.contains(cat)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    selectedSet = if (isChecked) selectedSet - cat else selectedSet + cat
+                                }
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Checkbox(
+                                checked = isChecked,
+                                onCheckedChange = { checked ->
+                                    selectedSet = if (checked) selectedSet + cat else selectedSet - cat
+                                }
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                cat,
+                                fontSize = 14.sp,
+                                fontWeight = if (isChecked) FontWeight.SemiBold else FontWeight.Normal,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val excluded = sortedCategories.filterNot { it in selectedSet }.toSet()
+                    onApplyExcluded(excluded)
+                    onDismiss()
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF4F46E5))
+            ) {
+                Text("Apply (${selectedSet.size})")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        },
+        shape = RoundedCornerShape(24.dp)
+    )
+}
+
+@Composable
 fun CategoryPieChartCard(
     modifier: Modifier = Modifier,
     categorySpendList: List<com.expensetracker.autofetch.data.local.CategorySpend>,
     totalSpent: Double,
     currencyFormat: NumberFormat,
+    excludedCount: Int = 0,
+    onEditPivotCategories: (() -> Unit)? = null,
     onClick: () -> Unit
 ) {
     val chartColors = listOf(
@@ -2559,7 +2982,38 @@ fun CategoryPieChartCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text("Category Spends", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, fontWeight = FontWeight.Medium)
-                Icon(Icons.Default.PieChart, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(12.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (onEditPivotCategories != null) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+                            modifier = Modifier.clickable { onEditPivotCategories() }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.Tune,
+                                    contentDescription = "Select Pivot Categories",
+                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.size(11.dp)
+                                )
+                                Text(
+                                    text = if (excludedCount > 0) "Excl. $excludedCount" else "Categories",
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                            }
+                        }
+                    }
+                    Icon(Icons.Default.PieChart, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(12.dp))
+                }
             }
 
             if (categorySpendList.isNotEmpty()) {
@@ -2680,13 +3134,29 @@ fun RestrictedSettingsDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Enable Notifications", fontWeight = FontWeight.Bold, color = Color(0xFF047857)) },
-        text = {
+        title = {
             Text(
-                "Android 13+ restricts notification access for sideloaded apps (\"Restricted setting\").\n\nTo enable:\n1. Tap 'Open App Info' below.\n2. Tap the **3 dots** (top-right corner).\n3. Select **'Allow restricted settings'**.\n4. Return here and tap Enable Notifications again.",
-                fontSize = 14.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                "Allow Restricted SMS Access",
+                fontWeight = FontWeight.Bold,
+                color = Color(0xFF047857)
             )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "Android blocks SMS access by default for apps installed from an APK file (outside Google Play).",
+                    fontSize = 14.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    "How to allow SMS access:\n" +
+                        "1. Tap \"Open App Info\" below.\n" +
+                        "2. Tap the 3 dots (⋮) in the top-right corner (or scroll down on Oppo/Realme/OnePlus) and choose \"Allow restricted settings\".\n" +
+                        "3. Return here and tap \"Grant SMS\" (or open Permissions → SMS → Allow inside App Info).",
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
         },
         confirmButton = {
             Button(

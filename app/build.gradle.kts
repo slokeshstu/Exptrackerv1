@@ -12,8 +12,8 @@ android {
         applicationId = "com.expensetracker.autofetch"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 12
+        versionName = "1.2.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -78,6 +78,9 @@ dependencies {
     implementation(libs.androidx.credentials)
     implementation(libs.androidx.credentials.play.services.auth)
     implementation("com.google.android.libraries.identity.googleid:googleid:1.2.1")
+
+    // Biometric / Fingerprint App Lock
+    implementation(libs.androidx.biometric)
 
     debugImplementation(libs.androidx.ui.tooling)
 }

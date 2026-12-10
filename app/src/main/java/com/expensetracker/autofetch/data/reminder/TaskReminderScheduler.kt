@@ -5,13 +5,14 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import com.expensetracker.autofetch.data.local.AppPreferences
 import com.expensetracker.autofetch.model.TaskEntity
 import com.expensetracker.autofetch.receiver.TaskReminderReceiver
 
 object TaskReminderScheduler {
 
     fun scheduleTaskReminders(context: Context, task: TaskEntity) {
-        if (task.isCompleted) {
+        if (task.isCompleted || !AppPreferences.isTaskRemindersEnabled(context)) {
             cancelTaskReminders(context, task.id)
             return
         }

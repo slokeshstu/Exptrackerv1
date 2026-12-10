@@ -12,5 +12,6 @@ data class TaskEntity(
     val dueDateTime: Long,
     val isCompleted: Boolean = false,
     val priority: String = "MEDIUM", // "LOW", "MEDIUM", "HIGH"
-    val hasReminderFired: Boolean = false
+    val hasReminderFired: Boolean = false,
+    val recurrence: String = "NONE" // "NONE", "DAILY", "WEEKLY", "MONTHLY", "YEARLY"
 )

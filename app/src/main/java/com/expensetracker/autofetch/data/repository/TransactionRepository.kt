@@ -1,7 +1,9 @@
 package com.expensetracker.autofetch.data.repository
 
 import android.content.Context
+import com.expensetracker.autofetch.ExpenseApplication
 import com.expensetracker.autofetch.data.local.CategorySpend
+import com.expensetracker.autofetch.data.local.DeletedTransactionsTracker
 import com.expensetracker.autofetch.data.local.TransactionDao
 import com.expensetracker.autofetch.data.sync.GoogleSheetsSyncManager
 import com.expensetracker.autofetch.model.TransactionEntity
@@ -14,6 +16,15 @@ class TransactionRepository(private val dao: TransactionDao) {
     val allTransactions: Flow<List<TransactionEntity>> = dao.getAllTransactions()
 
     suspend fun insertTransaction(transaction: TransactionEntity): Boolean {
+        if (DeletedTransactionsTracker.isDeleted(
+                context = ExpenseApplication.instance,
+                dedupHash = transaction.dedupHash,
+                amount = transaction.amount,
+                timestamp = transaction.timestamp
+            )
+        ) {
+            return false
+        }
         val insertedRowId = dao.insertTransaction(transaction)
         return insertedRowId != -1L
     }
@@ -23,6 +34,8 @@ class TransactionRepository(private val dao: TransactionDao) {
     }
 
     suspend fun getAllTransactionsList(): List<TransactionEntity> = dao.getAllTransactionsList()
+
+    suspend fun getLatestTransactionTimestamp(): Long? = dao.getLatestTransactionTimestamp()
 
     suspend fun syncAllTransactions(context: Context): Boolean {
         val list = dao.getAllTransactionsList()
@@ -42,7 +55,18 @@ class TransactionRepository(private val dao: TransactionDao) {
     fun getCategorySpendSince(startTime: Long): Flow<List<CategorySpend>> =
         dao.getCategorySpendSince(startTime)
 
-    suspend fun delete(id: Long) = dao.deleteById(id)
+    suspend fun delete(id: Long) {
+        val entity = dao.getById(id)
+        if (entity != null) {
+            DeletedTransactionsTracker.markDeleted(
+                context = ExpenseApplication.instance,
+                dedupHash = entity.dedupHash,
+                amount = entity.amount,
+                timestamp = entity.timestamp
+            )
+        }
+        dao.deleteById(id)
+    }
 
     suspend fun deleteTransactionsBefore(timestamp: Long) = dao.deleteTransactionsBefore(timestamp)
 
@@ -50,7 +74,25 @@ class TransactionRepository(private val dao: TransactionDao) {
 
     suspend fun clearAllSubCategories() = dao.clearAllSubCategories()
 
+
+
     suspend fun isDuplicate(amount: Double, timestamp: Long): Boolean {
+        return dao.findRecentDuplicate(amount, timestamp) != null
+    }
+
+    suspend fun isDuplicateOrDeleted(amount: Double, timestamp: Long, dedupHash: String): Boolean {
+        if (DeletedTransactionsTracker.isDeleted(
+                context = ExpenseApplication.instance,
+                dedupHash = dedupHash,
+                amount = amount,
+                timestamp = timestamp
+            )
+        ) {
+            return true
+        }
+        if (dao.getByHash(dedupHash) != null) {
+            return true
+        }
         return dao.findRecentDuplicate(amount, timestamp) != null
     }
 
@@ -96,7 +138,7 @@ class TransactionRepository(private val dao: TransactionDao) {
                 currency = "INR",
                 merchant = merchant.ifBlank { "Refund" },
                 category = "General",
-                subCategory = "General",
+                subCategory = "",
                 description = "${description.ifBlank { "Refund / Reversal" }} $refundNote".trim(),
                 accountOrCard = null,
                 type = TransactionType.DEBIT,

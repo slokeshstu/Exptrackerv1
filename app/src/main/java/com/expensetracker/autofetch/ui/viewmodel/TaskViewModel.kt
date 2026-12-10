@@ -14,6 +14,7 @@ import kotlinx.coroutines.launch
 
 data class TaskUiState(
     val tasks: List<TaskEntity> = emptyList(),
+    val allTasks: List<TaskEntity> = emptyList(),
     val selectedFilter: String = "Upcoming", // "Upcoming", "Overdue", "Completed"
     val searchQuery: String = ""
 )
@@ -45,6 +46,7 @@ class TaskViewModel(
         }
         TaskUiState(
             tasks = filtered,
+            allTasks = tasks,
             selectedFilter = filter,
             searchQuery = query
         )
@@ -62,7 +64,13 @@ class TaskViewModel(
         searchQueryFlow.value = query
     }
 
-    fun addTask(title: String, description: String, dueDateTime: Long, priority: String) {
+    fun addTask(
+        title: String,
+        description: String,
+        dueDateTime: Long,
+        priority: String,
+        recurrence: String = "NONE"
+    ) {
         if (title.isBlank()) return
         viewModelScope.launch {
             val task = TaskEntity(
@@ -70,10 +78,17 @@ class TaskViewModel(
                 description = description,
                 dueDateTime = dueDateTime,
                 priority = priority.ifBlank { "MEDIUM" },
+                recurrence = recurrence.ifBlank { "NONE" },
                 isCompleted = false,
                 hasReminderFired = false
             )
             repository.insertTask(task)
+        }
+    }
+
+    fun updateTask(task: TaskEntity) {
+        viewModelScope.launch {
+            repository.updateTask(task)
         }
     }
 

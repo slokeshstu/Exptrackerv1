@@ -1,5 +1,6 @@
 package com.expensetracker.autofetch.ui.screens.splitwise
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -7,26 +8,32 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Receipt
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -49,13 +56,16 @@ fun GroupDetailScreen(
     val uiState by viewModel.uiState.collectAsState()
     val groupExpenses = uiState.expenses.filter { it.groupId == group.id }
     val groupSettlements = uiState.settlements.filter { it.groupId == group.id }
-    val members = uiState.members
+    val assignedGroupMembers = uiState.groupMembersMap[group.id].orEmpty()
+    val groupMembers = assignedGroupMembers.ifEmpty { uiState.members }
+    val allMembers = uiState.members
 
-    val simplifiedDebts = remember(members, groupExpenses, uiState.splitsMap, groupSettlements, group.id) {
-        DebtCalculator.getSimplifiedDebts(members, groupExpenses, uiState.splitsMap, groupSettlements, group.id)
+    val simplifiedDebts = remember(groupMembers, groupExpenses, uiState.splitsMap, groupSettlements, group.id) {
+        DebtCalculator.getSimplifiedDebts(groupMembers, groupExpenses, uiState.splitsMap, groupSettlements, group.id)
     }
 
     var showSettleUpDialog by remember { mutableStateOf(false) }
+    var showManageMembersDialog by remember { mutableStateOf(false) }
     var viewingReceiptUri by remember { mutableStateOf<String?>(null) }
 
     Scaffold(
@@ -64,7 +74,12 @@ fun GroupDetailScreen(
                 title = { Text(group.name, fontWeight = FontWeight.Bold) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(imageVector = Icons.Default.ArrowBack, contentDescription = "Back")
+                        Icon(imageVector = Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                    }
+                },
+                actions = {
+                    IconButton(onClick = { showManageMembersDialog = true }) {
+                        Icon(imageVector = Icons.Default.Group, contentDescription = "Manage Group Members")
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -108,6 +123,43 @@ fun GroupDetailScreen(
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                }
+            }
+
+            item {
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showManageMembersDialog = true },
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Members (${assignedGroupMembers.size})",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = if (assignedGroupMembers.isNotEmpty()) {
+                                    assignedGroupMembers.joinToString(", ") { it.name }
+                                } else {
+                                    "No members assigned yet — tap to select"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        TextButton(onClick = { showManageMembersDialog = true }) {
+                            Text("Manage")
+                        }
+                    }
                 }
             }
 
@@ -182,7 +234,7 @@ fun GroupDetailScreen(
             }
 
             items(groupExpenses) { expense ->
-                val payer = members.find { it.id == expense.paidByMemberId }?.name ?: "Unknown"
+                val payer = allMembers.find { it.id == expense.paidByMemberId }?.name ?: "Unknown"
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
@@ -233,8 +285,8 @@ fun GroupDetailScreen(
             }
 
             items(groupSettlements) { settlement ->
-                val payer = members.find { it.id == settlement.payerMemberId }?.name ?: "Unknown"
-                val payee = members.find { it.id == settlement.payeeMemberId }?.name ?: "Unknown"
+                val payer = allMembers.find { it.id == settlement.payerMemberId }?.name ?: "Unknown"
+                val payee = allMembers.find { it.id == settlement.payeeMemberId }?.name ?: "Unknown"
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
@@ -274,11 +326,74 @@ fun GroupDetailScreen(
 
     if (showSettleUpDialog) {
         SettleUpDialog(
-            members = members,
+            members = groupMembers,
             groupId = group.id,
             onDismiss = { showSettleUpDialog = false },
             onSettleUp = { payerId, payeeId, amount ->
                 viewModel.addSettlement(group.id, payerId, payeeId, amount)
+            }
+        )
+    }
+
+    if (showManageMembersDialog) {
+        val selectedMemberIds = remember(group.id, assignedGroupMembers) {
+            mutableStateListOf<Long>().apply {
+                addAll(assignedGroupMembers.map { it.id })
+            }
+        }
+        AlertDialog(
+            onDismissRequest = { showManageMembersDialog = false },
+            title = { Text("Manage ${group.name} Members") },
+            text = {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 260.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    items(allMembers, key = { it.id }) { member ->
+                        val isSelected = selectedMemberIds.contains(member.id)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    if (isSelected) selectedMemberIds.remove(member.id)
+                                    else selectedMemberIds.add(member.id)
+                                }
+                                .padding(vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(text = member.name)
+                            Checkbox(
+                                checked = isSelected,
+                                onCheckedChange = { checked ->
+                                    if (checked) {
+                                        if (!selectedMemberIds.contains(member.id)) selectedMemberIds.add(member.id)
+                                    } else {
+                                        selectedMemberIds.remove(member.id)
+                                    }
+                                }
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.updateGroupMembers(group.id, selectedMemberIds.toList())
+                        showManageMembersDialog = false
+                    },
+                    enabled = selectedMemberIds.isNotEmpty()
+                ) {
+                    Text("Save (${selectedMemberIds.size})")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showManageMembersDialog = false }) {
+                    Text("Cancel")
+                }
             }
         )
     }

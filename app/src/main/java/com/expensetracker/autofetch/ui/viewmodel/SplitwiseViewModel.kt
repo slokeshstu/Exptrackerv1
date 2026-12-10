@@ -21,6 +21,7 @@ import kotlinx.coroutines.launch
 data class SplitwiseUiState(
     val groups: List<GroupEntity> = emptyList(),
     val members: List<MemberEntity> = emptyList(),
+    val groupMembersMap: Map<Long, List<MemberEntity>> = emptyMap(),
     val expenses: List<SplitExpenseEntity> = emptyList(),
     val settlements: List<SettlementEntity> = emptyList(),
     val splitsMap: Map<Long, List<ExpenseSplitEntity>> = emptyMap(),
@@ -37,13 +38,31 @@ class SplitwiseViewModel(
     val splitsMap: StateFlow<Map<Long, List<ExpenseSplitEntity>>> = _splitsMap
 
     val uiState: StateFlow<SplitwiseUiState> = combine(
-        repository.allGroups,
+        combine(repository.allGroups, repository.allGroupMembers) { groups, refs -> groups to refs },
         repository.allMembers,
         repository.allExpenses,
         repository.allSettlements,
         _splitsMap
-    ) { groups, members, expenses, settlements, splitsMap ->
-        val currentUserId = members.firstOrNull()?.id ?: 1L
+    ) { groupData, members, expenses, settlements, splitsMap ->
+        val groups = groupData.first
+        val groupRefs = groupData.second
+        val memberById = members.associateBy { it.id }
+        val refsByGroup = groupRefs.groupBy { it.groupId }
+        val groupMembersMap = groups.associate { group ->
+            val groupMembers = refsByGroup[group.id]
+                ?.mapNotNull { ref -> memberById[ref.memberId] }
+                ?.distinctBy { it.id }
+                ?.sortedWith(
+                    compareBy<MemberEntity> { !it.name.equals("You", ignoreCase = true) }
+                        .thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }
+                )
+                ?: emptyList()
+            group.id to groupMembers
+        }
+
+        val currentUserId = members.firstOrNull { it.name.equals("You", ignoreCase = true) }?.id
+            ?: members.firstOrNull()?.id
+            ?: 1L
         val netBalances = DebtCalculator.computeNetBalances(members, expenses, splitsMap, settlements)
         val myBalance = netBalances[currentUserId] ?: 0.0
 
@@ -55,6 +74,7 @@ class SplitwiseViewModel(
         SplitwiseUiState(
             groups = groups,
             members = members,
+            groupMembersMap = groupMembersMap,
             expenses = expenses,
             settlements = settlements,
             splitsMap = splitsMap,
@@ -93,9 +113,13 @@ class SplitwiseViewModel(
         if (name.isBlank()) return
         viewModelScope.launch {
             val groupId = repository.insertGroup(GroupEntity(name = name, description = description))
-            for (memberId in memberIds) {
-                repository.addMemberToGroup(groupId, memberId)
-            }
+            repository.setMembersForGroup(groupId, memberIds)
+        }
+    }
+
+    fun updateGroupMembers(groupId: Long, memberIds: List<Long>) {
+        viewModelScope.launch {
+            repository.setMembersForGroup(groupId, memberIds)
         }
     }
 
@@ -103,6 +127,19 @@ class SplitwiseViewModel(
         if (name.isBlank()) return
         viewModelScope.launch {
             repository.insertMember(MemberEntity(name = name, email = email, phoneNumber = phoneNumber))
+        }
+    }
+
+    fun updateMember(member: MemberEntity) {
+        if (member.name.isBlank()) return
+        viewModelScope.launch {
+            repository.updateMember(member)
+        }
+    }
+
+    fun deleteMember(memberId: Long) {
+        viewModelScope.launch {
+            repository.deleteMember(memberId)
         }
     }
 

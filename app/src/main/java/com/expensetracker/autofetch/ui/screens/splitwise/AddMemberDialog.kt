@@ -16,19 +16,23 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.expensetracker.autofetch.model.MemberEntity
 
 @Composable
 fun AddMemberDialog(
+    initialMember: MemberEntity? = null,
     onDismiss: () -> Unit,
     onAddMember: (name: String, email: String, phone: String) -> Unit
 ) {
-    var name by remember { mutableStateOf("") }
-    var email by remember { mutableStateOf("") }
-    var phone by remember { mutableStateOf("") }
+    val isEditing = initialMember != null
+    val isPrimarySelf = initialMember?.name?.equals("You", ignoreCase = true) == true
+    var name by remember(initialMember) { mutableStateOf(initialMember?.name ?: "") }
+    var email by remember(initialMember) { mutableStateOf(initialMember?.email ?: "") }
+    var phone by remember(initialMember) { mutableStateOf(initialMember?.phoneNumber ?: "") }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Add Friend / Member") },
+        title = { Text(if (isEditing) "Edit Friend / Member" else "Add Friend / Member") },
         text = {
             Column(
                 modifier = Modifier
@@ -38,8 +42,12 @@ fun AddMemberDialog(
             ) {
                 OutlinedTextField(
                     value = name,
-                    onValueChange = { name = it },
+                    onValueChange = { if (!isPrimarySelf) name = it },
                     label = { Text("Name *") },
+                    enabled = !isPrimarySelf,
+                    supportingText = if (isPrimarySelf) {
+                        { Text("Primary profile name is fixed as You") }
+                    } else null,
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true
                 )
@@ -69,7 +77,7 @@ fun AddMemberDialog(
                 },
                 enabled = name.isNotBlank()
             ) {
-                Text("Add")
+                Text(if (isEditing) "Save" else "Add")
             }
         },
         dismissButton = {

@@ -37,6 +37,7 @@ import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -58,6 +59,7 @@ import com.expensetracker.autofetch.model.MemberEntity
 fun AddSplitExpenseSheet(
     groups: List<GroupEntity>,
     members: List<MemberEntity>,
+    groupMembersMap: Map<Long, List<MemberEntity>> = emptyMap(),
     preselectedGroupId: Long? = null,
     onDismiss: () -> Unit,
     onSaveExpense: (
@@ -77,11 +79,28 @@ fun AddSplitExpenseSheet(
     var amountText by remember { mutableStateOf("") }
 
     var selectedGroup by remember {
-        mutableStateOf(groups.find { it.id == preselectedGroupId } ?: groups.firstOrNull())
+        mutableStateOf(
+            if (preselectedGroupId != null) {
+                groups.find { it.id == preselectedGroupId }
+            } else {
+                groups.firstOrNull()
+            }
+        )
     }
     var groupExpanded by remember { mutableStateOf(false) }
 
-    var selectedPaidBy by remember { mutableStateOf(members.firstOrNull()) }
+    val availableMembers = remember(selectedGroup, members, groupMembersMap) {
+        val grp = selectedGroup
+        if (grp != null) {
+            val gm = groupMembersMap[grp.id].orEmpty()
+            gm.ifEmpty { members }
+        } else {
+            members
+        }
+    }
+    val usingGroupFallback = selectedGroup != null && groupMembersMap[selectedGroup!!.id].isNullOrEmpty()
+
+    var selectedPaidBy by remember { mutableStateOf(availableMembers.firstOrNull()) }
     var paidByExpanded by remember { mutableStateOf(false) }
 
     var splitModeIndex by remember { mutableStateOf(0) }
@@ -91,14 +110,32 @@ fun AddSplitExpenseSheet(
         else -> "EQUALLY"
     }
 
-    val participantIds = remember { mutableStateMapOf<Long, Boolean>() }
-    remember(members) {
-        for (m in members) {
-            participantIds[m.id] = true
+    val participantIds = remember {
+        mutableStateMapOf<Long, Boolean>().apply {
+            for (m in availableMembers) {
+                put(m.id, true)
+            }
         }
     }
 
     val customSplitValues = remember { mutableStateMapOf<Long, String>() }
+
+    LaunchedEffect(availableMembers) {
+        val validIds = availableMembers.map { it.id }.toSet()
+        if (selectedPaidBy == null || selectedPaidBy!!.id !in validIds) {
+            selectedPaidBy = availableMembers.firstOrNull()
+        }
+        val keysToRemove = participantIds.keys.filter { it !in validIds }
+        keysToRemove.forEach {
+            participantIds.remove(it)
+            customSplitValues.remove(it)
+        }
+        for (m in availableMembers) {
+            if (!participantIds.containsKey(m.id)) {
+                participantIds[m.id] = true
+            }
+        }
+    }
 
     var receiptUriString by remember { mutableStateOf<String?>(null) }
     var showFullReceipt by remember { mutableStateOf(false) }
@@ -214,7 +251,7 @@ fun AddSplitExpenseSheet(
                             expanded = paidByExpanded,
                             onDismissRequest = { paidByExpanded = false }
                         ) {
-                            members.forEach { member ->
+                            availableMembers.forEach { member ->
                                 DropdownMenuItem(
                                     text = { Text(member.name) },
                                     onClick = {
@@ -246,14 +283,31 @@ fun AddSplitExpenseSheet(
                 }
 
                 item {
-                    Text("Split among participants:", style = MaterialTheme.typography.titleSmall)
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = if (selectedGroup != null) {
+                                "Split among ${selectedGroup!!.name} members (${availableMembers.size}):"
+                            } else {
+                                "Split among participants (${availableMembers.size}):"
+                            },
+                            style = MaterialTheme.typography.titleSmall
+                        )
+                        if (usingGroupFallback) {
+                            Text(
+                                text = "No members assigned to this group yet — showing all friends.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
                 }
 
-                items(members) { member ->
+                items(availableMembers, key = { it.id }) { member ->
                     val isChecked = participantIds[member.id] ?: true
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .clickable { participantIds[member.id] = !isChecked }
                             .padding(vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
@@ -328,7 +382,7 @@ fun AddSplitExpenseSheet(
                 onClick = {
                     val totalAmount = amountText.toDoubleOrNull() ?: 0.0
                     if (title.isNotBlank() && totalAmount > 0 && selectedPaidBy != null) {
-                        val activeMembers = members.filter { participantIds[it.id] == true }
+                        val activeMembers = availableMembers.filter { participantIds[it.id] == true }
                         if (activeMembers.isNotEmpty()) {
                             val splitDetails = mutableListOf<Pair<Long, Double>>()
                             when (splitModeIndex) {

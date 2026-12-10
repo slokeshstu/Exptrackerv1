@@ -85,7 +85,6 @@ object GoogleSheetsSyncManager {
                     "amount": ${tx.amount},
                     "merchant": "${tx.merchant.replace("\"", "\\\"")}",
                     "category": "${tx.category}",
-                    "subCategory": "${tx.subCategory}",
                     "accountOrCard": "${tx.accountOrCard ?: ""}",
                     "source": "${tx.source}"
                 }
@@ -138,7 +137,6 @@ object GoogleSheetsSyncManager {
                     "amount": ${tx.amount},
                     "merchant": "${tx.merchant.replace("\"", "\\\"")}",
                     "category": "${tx.category}",
-                    "subCategory": "${tx.subCategory}",
                     "accountOrCard": "${tx.accountOrCard ?: ""}",
                     "source": "${tx.source}"
                 }
